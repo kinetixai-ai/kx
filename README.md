@@ -58,7 +58,7 @@ kx rag index --path ~/papers
 kx rag ask "How does FlashAttention reduce HBM traffic?"
 
 # agents (MCP over stdio)
-kx mcp --config goose                # also: claude-desktop, cline, continue, openhands, open-webui, cursor
+kx mcp --config goose                # also: claude-desktop, cline, continue, openhands, open-webui, cursor, antigravity
 kx mcp                               # run the server
 
 # account (optional; only kx ask uses it)
@@ -92,15 +92,34 @@ expose it through mcpo: `uvx mcpo --port 8000 -- kx mcp`.
 
 `kx mcp --config <client>` only prints a snippet; it never edits your files.
 
-Next release (unreleased; not in 0.2.1 on PyPI):
+Next release (0.2.2, unreleased; not in 0.2.1 on PyPI):
 
+- **`rag_ask` is off unless you opt in.** Its answers carry passages from your
+  own indexed documents (your library's PDFs and any `--path` folder) to the
+  agent, and so to whatever model the agent uses, which may be a cloud model.
+  Start the server with `kx mcp --private-rag` to allow it, or generate a
+  config that does: `kx mcp --config <client> --private-rag [--write]`.
+  Without the flag `rag_ask` is still listed but returns an error saying how
+  to turn it on. `library_search` stays on: it returns your library entries
+  (title, authors, abstract, tags and the local PDF path, if any).
+- **Failures are MCP tool errors.** When every source a tool asked failed
+  (network, proxy, provider down) or an argument is invalid, the result has
+  `isError: true`. The first text block is the same JSON as before, now with
+  `"ok": false` and `"error"`; `structuredContent` holds the same object; a
+  second text block says what failed. If only some sources failed, the call
+  succeeds and lists the failures in `warnings`. Unknown tools and malformed
+  requests are handled by the MCP SDK.
 - `kx mcp --config antigravity` for Antigravity
   (`~/.gemini/config/mcp_config.json`, or `<workspace>/.agents/mcp_config.json`).
+- `kx mcp --config claude-code` prints the `claude mcp add` command.
 - `kx mcp --config <client> --write [--file PATH]` for the JSON clients
   (antigravity, cursor, claude-desktop, cline with `--file`): adds only the
   `kinetixai` entry under `mcpServers`, keeps every other server and setting,
   saves the previous file as `<file>.bak`, and leaves a file it cannot parse
   untouched.
+- `kx doctor --strict` (alias `--exit-code`) exits 1 when a check fails
+  (Python version, an unreadable library file, a network probe). Without it
+  `kx doctor` still always exits 0.
 
 ## Configure
 

@@ -1,6 +1,24 @@
 # Changelog
 
 ## 0.2.2 (unreleased, not on PyPI yet)
+- MCP: `rag_ask` is off unless the server is started with `kx mcp --private-rag`
+  (behaviour change). Its results carry passages from the user's own documents
+  to the agent and its model. Without the flag the tool is still listed and
+  returns an error that says how to turn it on. `kx mcp --config <client>
+  --private-rag [--write]` puts the flag in the generated config.
+- MCP: failures are tool execution errors as the MCP spec describes them
+  (`isError: true`). This covers an exception, every source a tool asked failing,
+  and invalid arguments (empty query/id, a `get_paper` id that is not an arXiv id
+  or DOI, an unknown `sort`). The JSON payload is unchanged for consumers: it is
+  still the first text block, with `"ok": false`, `"error"` and `"warnings"` and
+  the tool's usual fields; it is also in `structuredContent`, and a second text
+  block gives a one-line message. Partial failures still succeed with `warnings`.
+- `kx doctor --strict` (alias `--exit-code`): exit 1 when a check fails (Python,
+  library file, network). The JSON output gains `failed` (list of failed
+  checks); `ok` is now also false when the library file cannot be read.
+  Default exit code unchanged (0).
+- `kx mcp --config claude-code` prints the `claude mcp add` command; the Cursor
+  snippet includes `"type": "stdio"`, which Cursor's docs mark as required.
 - `kx mcp --config antigravity`: snippet for Antigravity
   (`~/.gemini/config/mcp_config.json`, or `<workspace>/.agents/mcp_config.json`).
 - `kx mcp --config <client> --write [--file PATH]` for JSON clients (antigravity,

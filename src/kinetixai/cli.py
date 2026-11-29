@@ -85,6 +85,9 @@ def version(json_out: bool = JSON) -> None:
 @app.command()
 def doctor(
     offline: bool = typer.Option(False, "--offline", help="Skip the network checks."),
+    strict: bool = typer.Option(False, "--strict", "--exit-code",
+                                help="Exit 1 when a check fails (Python version, library file, network). "
+                                     "Without it, doctor always exits 0."),
     json_out: bool = JSON,
 ) -> None:
     """Check Python, paths, login, optional extras, Ollama and network reachability."""
@@ -93,6 +96,9 @@ def doctor(
         output.emit_json(ch)
     else:
         output.doctor(ch)
+    if strict and ch["failed"]:
+        output.error("failed: " + ", ".join(ch["failed"]))
+        raise typer.Exit(code=1)
 
 
 # ── Papers ────────────────────────────────────────────────────────────────
@@ -599,15 +605,22 @@ def rag_status(json_out: bool = JSON) -> None:
 def mcp(
     config_for: Optional[str] = typer.Option(
         None, "--config",
-        help="Print a config snippet for: claude-desktop, goose, cline, continue, openhands, open-webui, cursor, antigravity."),
+        help="Print a config snippet for: claude-desktop, claude-code, goose, cline, continue, openhands, open-webui, cursor, antigravity."),
     write: bool = typer.Option(False, "--write",
                                help="With --config (JSON clients): add kinetixai to the client's config file. "
                                     "Other servers are kept; the old file is saved as .bak."),
     file: Optional[Path] = typer.Option(None, "--file", help="With --write: the config file to update instead of the default."),
     info: bool = typer.Option(False, "--info", help="List the tools and whether the mcp package is installed."),
+    private_rag: bool = typer.Option(
+        False, "--private-rag",
+        help="Let the rag_ask tool return passages from your own indexed documents to the agent (off by default). "
+             "With --config, adds the flag to the generated config."),
     json_out: bool = JSON,
 ) -> None:
-    """Run an MCP server on stdio so agents (Goose, Cline, Continue, OpenHands, ...) can use kx."""
+    """Run an MCP server on stdio so agents (Goose, Cline, Continue, OpenHands, ...) can use kx.
+
+    rag_ask stays off unless you pass --private-rag: its answers carry text from your own documents
+    to the agent and to whichever model the agent uses."""
     from . import mcp_server
     if (write or file) and not config_for:
         output.error("--write and --file need --config CLIENT.")
@@ -620,7 +633,7 @@ def mcp(
             output.error(f"unknown client {config_for!r}; choose from: {', '.join(mcp_server.CLIENTS)}")
             raise typer.Exit(code=2)
         try:
-            res = mcp_server.write_config(config_for, file)
+            res = mcp_server.write_config(config_for, file, private_rag=private_rag)
         except ValueError as exc:
             output.error(str(exc))
             raise typer.Exit(code=2)
@@ -641,7 +654,7 @@ def mcp(
         return
     if config_for:
         try:
-            snip = mcp_server.config_snippet(config_for)
+            snip = mcp_server.config_snippet(config_for, private_rag=private_rag)
         except ValueError as exc:
             output.error(str(exc))
             raise typer.Exit(code=2)
@@ -654,15 +667,17 @@ def mcp(
                 output.err.print(f"# {snip['note']}")
         return
     if info or json_out:
-        data = mcp_server.info()
+        data = mcp_server.info(private_rag=private_rag)
         if json_out:
             output.emit_json(data)
         else:
             output.console.print(f"Tools: {', '.join(data['tools'])}")
             output.console.print(f"mcp package installed: {data['mcp_installed']}")
+            output.console.print("rag_ask over your own documents: "
+                                 + ("on (--private-rag)" if private_rag else "off (start with --private-rag to allow)"))
         return
     try:
-        mcp_server.run()
+        mcp_server.run(private_rag=private_rag)
     except mcp_server.MissingMcp as exc:
         output.error(str(exc))
         raise typer.Exit(code=1)

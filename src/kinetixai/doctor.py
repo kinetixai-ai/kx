@@ -95,14 +95,29 @@ def run(offline: bool = False) -> dict:
             for name, probe in PROBES:
                 checks["network"].append(_probe(name, probe or f"{endpoint}/api/auth/me", c))
     checks["advice"] = advice(checks)
-    checks["ok"] = py_ok and all(n["ok"] for n in checks["network"])
+    checks["failed"] = failed(checks)
+    checks["ok"] = not checks["failed"]
     return checks
+
+
+def failed(ch: dict) -> list[str]:
+    """The checks that fail (what `kx doctor --strict` exits 1 on). Missing
+    optional extras, Ollama and login are advice, not failures."""
+    out = []
+    if not ch["python"]["ok"]:
+        out.append("python")
+    if ch["library"].get("error"):
+        out.append("library")
+    out += [f"network:{n['name']}" for n in ch["network"] if not n["ok"]]
+    return out
 
 
 def advice(ch: dict) -> list[str]:
     out = []
     if not ch["python"]["ok"]:
         out.append("kx needs Python 3.10 or newer.")
+    if ch["library"].get("error"):
+        out.append(f"Library: {ch['library']['error']}")
     if not ch["paths"]["kx"]:
         out.append("kx is not on PATH. With pipx run `pipx ensurepath`, then open a new terminal.")
     if not ch["auth"]["signed_in_token"]:

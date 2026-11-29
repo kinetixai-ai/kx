@@ -24,12 +24,12 @@ def test_every_client_has_a_snippet(client):
 
 
 def test_windows_paths_are_escaped_in_every_format():
-    cmd = r"C:\Users\Rohit\.local\bin\kx.exe"
+    cmd = r"C:\Users\alex\.local\bin\kx.exe"
     for client in mcp_server.CLIENTS:
         s = mcp_server.config_snippet(client, cmd)["snippet"]
         if s.lstrip().startswith("{"):
             assert json.loads(s)["mcpServers"]["kinetixai"]["command"] == cmd
-        elif client != "open-webui":
+        elif mcp_server.config_snippet(client, cmd)["format"] != "shell":
             assert json.dumps(cmd) in s  # double-quoted, backslashes escaped (YAML/TOML-safe)
 
 
@@ -107,3 +107,12 @@ def test_doctor_human_output():
 def test_version_flag_and_json():
     assert runner.invoke(cli.app, ["--version"]).stdout.startswith("kx ")
     assert json.loads(runner.invoke(cli.app, ["version", "--json"]).stdout)["version"]
+
+
+def test_cursor_and_claude_code_snippets():
+    cur = json.loads(mcp_server.config_snippet("cursor", "/opt/kx")["snippet"])["mcpServers"]["kinetixai"]
+    assert cur == {"type": "stdio", "command": "/opt/kx", "args": ["mcp"]}  # Cursor marks type required
+    cc = mcp_server.config_snippet("claude-code", "/opt/my tools/kx")
+    assert cc["format"] == "shell"
+    assert cc["snippet"] == 'claude mcp add --transport stdio --scope user kinetixai -- "/opt/my tools/kx" mcp'
+    assert runner.invoke(cli.app, ["mcp", "--config", "claude-code", "--write"]).exit_code == 2
