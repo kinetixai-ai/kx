@@ -158,6 +158,36 @@ jobs:
       - name: Checksums
         working-directory: assets
         run: sha256sum * | tee SHA256SUMS
+      # The wheel and sdist attached here must be the bytes pip installs.
+      # PyPI's JSON API can lag a few minutes behind an upload, so retry.
+      - name: Wheel and sdist match PyPI
+        working-directory: assets
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib, time, urllib.error, urllib.request
+          version = os.environ["TAG"].removeprefix("v")
+          local = {p.name: hashlib.sha256(p.read_bytes()).hexdigest()
+                   for p in pathlib.Path(".").iterdir() if p.name.endswith((".whl", ".tar.gz"))}
+          if not local:
+              raise SystemExit("no wheel or sdist among the release files")
+          for attempt in range(10):
+              try:
+                  files = json.load(urllib.request.urlopen(f"https://pypi.org/pypi/kinetixai/{version}/json"))["urls"]
+                  pypi = {f["filename"]: f["digests"]["sha256"] for f in files}
+              except urllib.error.HTTPError as exc:
+                  if exc.code != 404:
+                      raise
+                  pypi = {}
+              if set(local) <= set(pypi):
+                  break
+              print(f"PyPI does not list {sorted(set(local) - set(pypi))} yet; waiting")
+              time.sleep(30)
+          bad = [n for n, h in local.items() if pypi.get(n) != h]
+          for n, h in sorted(local.items()):
+              print(n, h, "PyPI:", pypi.get(n))
+          if bad:
+              raise SystemExit(f"not the same bytes as PyPI: {bad}")
+          PY
       - name: Create or update the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
