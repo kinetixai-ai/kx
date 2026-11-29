@@ -43,6 +43,34 @@ jobs:
       - run: pip install build twine
       - run: python -m build
       - run: twine check dist/*
+      # On a manual rebuild the version is already on PyPI. Rebuilding the
+      # wheel gives different bytes (zip timestamps), so SHA256SUMS on the
+      # GitHub release would not match what pip installs. Attach PyPI's own
+      # files instead, checked against the SHA-256 PyPI publishes.
+      - name: Use the files already on PyPI (manual rebuild)
+        if: github.event_name != 'push'
+        run: |
+          python - <<'PY'
+          import hashlib, json, pathlib, tomllib, urllib.error, urllib.request
+          version = tomllib.load(open("pyproject.toml", "rb"))["project"]["version"]
+          try:
+              files = json.load(urllib.request.urlopen(f"https://pypi.org/pypi/kinetixai/{version}/json"))["urls"]
+          except urllib.error.HTTPError as exc:
+              if exc.code != 404:
+                  raise
+              print(f"kinetixai {version} is not on PyPI; keeping the fresh build.")
+              raise SystemExit(0)
+          dist = pathlib.Path("dist")
+          for old in dist.iterdir():
+              old.unlink()
+          for f in files:
+              data = urllib.request.urlopen(f["url"]).read()
+              if hashlib.sha256(data).hexdigest() != f["digests"]["sha256"]:
+                  raise SystemExit(f"{f['filename']}: SHA-256 does not match PyPI")
+              (dist / f["filename"]).write_bytes(data)
+              print("from PyPI:", f["filename"], f["digests"]["sha256"])
+          PY
+          ls -l dist
       - uses: actions/upload-artifact@v4
         with:
           name: python-dist
