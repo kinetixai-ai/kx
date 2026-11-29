@@ -147,7 +147,7 @@ def scholar(
 @app.command()
 @handled
 def get(
-    ident: str = typer.Argument(..., metavar="IDENT", help="arXiv id, DOI, or arXiv URL."),
+    ident: str = typer.Argument(..., metavar="IDENT", help="arXiv id, DOI, or arXiv / Hugging Face paper URL."),
     pdf: bool = typer.Option(False, "--pdf", help="Also download the PDF if available."),
     out: Path = typer.Option(Path("."), "--out", "-o", help="Directory for the PDF."),
     bibtex: bool = typer.Option(False, "--bibtex", help="Print a BibTeX entry instead."),
@@ -598,12 +598,47 @@ def rag_status(json_out: bool = JSON) -> None:
 @app.command()
 def mcp(
     config_for: Optional[str] = typer.Option(
-        None, "--config", help="Print a config snippet for: claude-desktop, goose, cline, continue, openhands, open-webui, cursor."),
+        None, "--config",
+        help="Print a config snippet for: claude-desktop, goose, cline, continue, openhands, open-webui, cursor, antigravity."),
+    write: bool = typer.Option(False, "--write",
+                               help="With --config (JSON clients): add kinetixai to the client's config file. "
+                                    "Other servers are kept; the old file is saved as .bak."),
+    file: Optional[Path] = typer.Option(None, "--file", help="With --write: the config file to update instead of the default."),
     info: bool = typer.Option(False, "--info", help="List the tools and whether the mcp package is installed."),
     json_out: bool = JSON,
 ) -> None:
     """Run an MCP server on stdio so agents (Goose, Cline, Continue, OpenHands, ...) can use kx."""
     from . import mcp_server
+    if (write or file) and not config_for:
+        output.error("--write and --file need --config CLIENT.")
+        raise typer.Exit(code=2)
+    if file and not write:
+        output.error("--file only applies with --write.")
+        raise typer.Exit(code=2)
+    if config_for and write:
+        if config_for not in mcp_server.CLIENTS:
+            output.error(f"unknown client {config_for!r}; choose from: {', '.join(mcp_server.CLIENTS)}")
+            raise typer.Exit(code=2)
+        try:
+            res = mcp_server.write_config(config_for, file)
+        except ValueError as exc:
+            output.error(str(exc))
+            raise typer.Exit(code=2)
+        except (mcp_server.ConfigWriteError, OSError) as exc:
+            output.error(str(exc))
+            raise typer.Exit(code=1)
+        if json_out:
+            output.emit_json(res)
+        elif not res["changed"]:
+            output.console.print(f"kinetixai is already set up in {res['file']}", soft_wrap=True)
+        else:
+            verb = "created" if res["created"] else "updated"
+            output.console.print(f"[green]{verb}[/green] {res['file']}", soft_wrap=True)
+            if res["backup"]:
+                output.console.print(f"[dim]previous file saved as {res['backup']}[/dim]", soft_wrap=True)
+            output.console.print(f"[dim]servers: {', '.join(res['servers'])}. "
+                                 f"Restart {mcp_server.CLIENTS[config_for]} to load it.[/dim]", soft_wrap=True)
+        return
     if config_for:
         try:
             snip = mcp_server.config_snippet(config_for)

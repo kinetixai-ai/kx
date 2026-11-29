@@ -10,6 +10,7 @@ import functools
 import inspect
 import json
 import logging
+import os
 import shutil
 import sys
 from pathlib import Path
@@ -140,7 +141,10 @@ CLIENTS = {
     "openhands": "OpenHands",
     "open-webui": "Open WebUI (via mcpo)",
     "cursor": "Cursor",
+    "antigravity": "Antigravity",
 }
+
+SERVER_NAME = "kinetixai"
 
 
 def command_path() -> str:
@@ -182,6 +186,11 @@ def config_snippet(client: str, cmd: str | None = None) -> dict:
     if client == "cursor":
         return {"client": client, "file": f"{home}/.cursor/mcp.json (or .cursor/mcp.json in a project)",
                 "format": "json", "snippet": std, "note": ""}
+    if client == "antigravity":
+        return {"client": client, "file": f"{home}/.gemini/config/mcp_config.json",
+                "format": "json", "snippet": std,
+                "note": "Global config. For one workspace use <workspace>/.agents/mcp_config.json instead. "
+                        "Merge into mcpServers, or run: kx mcp --config antigravity --write"}
     if client == "goose":
         snippet = (
             "extensions:\n"
@@ -219,6 +228,77 @@ def config_snippet(client: str, cmd: str | None = None) -> dict:
                 "note": "mcpo exposes the tools as an OpenAPI server. In Open WebUI: Settings > Tools > "
                         "add http://localhost:8000."}
     raise ValueError(f"unknown client {client!r}; choose from: {', '.join(CLIENTS)}")
+
+
+# ── Writing the config for JSON clients ──────────────────────────────────
+
+class ConfigWriteError(Exception):
+    pass
+
+
+def default_config_file(client: str) -> Path | None:
+    """Where --write puts the config when --file is not given (JSON clients only)."""
+    if client == "antigravity":
+        return Path.home() / ".gemini" / "config" / "mcp_config.json"
+    if client == "cursor":
+        return Path.home() / ".cursor" / "mcp.json"
+    if client == "claude-desktop":
+        if sys.platform == "darwin":
+            return Path.home() / "Library" / "Application Support" / "Claude" / "claude_desktop_config.json"
+        if sys.platform == "win32" and os.environ.get("APPDATA"):
+            return Path(os.environ["APPDATA"]) / "Claude" / "claude_desktop_config.json"
+        return Path.home() / ".config" / "Claude" / "claude_desktop_config.json"
+    return None
+
+
+def write_config(client: str, file: Path | str | None = None, cmd: str | None = None) -> dict:
+    """Add (or update) only the kinetixai entry under mcpServers in a JSON
+    client config. Other servers and keys are kept as they are, an existing
+    file is backed up to <file>.bak first, and a file kx cannot parse is left
+    untouched."""
+    snip = config_snippet(client, cmd)
+    if snip["format"] != "json":
+        raise ValueError(f"--write supports JSON configs only; {CLIENTS[client]} uses {snip['format']}. "
+                         "Paste the printed snippet instead.")
+    path = Path(file).expanduser() if file else default_config_file(client)
+    if path is None:
+        raise ValueError(f"{CLIENTS[client]} has no standard config file; pass --file PATH.")
+    entry = json.loads(snip["snippet"])["mcpServers"][SERVER_NAME]
+    existed = path.exists()
+    data: dict = {}
+    original = ""
+    if existed:
+        if not path.is_file():
+            raise ConfigWriteError(f"{path} is not a file.")
+        original = path.read_text(encoding="utf-8")
+        if original.strip():
+            try:
+                data = json.loads(original)
+            except json.JSONDecodeError as exc:
+                raise ConfigWriteError(f"{path} is not valid JSON ({exc.msg}, line {exc.lineno}); "
+                                       "left it unchanged. Fix it or paste the snippet by hand.")
+        if not isinstance(data, dict):
+            raise ConfigWriteError(f"{path} does not hold a JSON object; left it unchanged.")
+    servers = data.setdefault("mcpServers", {})
+    if not isinstance(servers, dict):
+        raise ConfigWriteError(f"mcpServers in {path} is not an object; left it unchanged.")
+    current = servers.get(SERVER_NAME)
+    merged = {**current, **entry} if isinstance(current, dict) else entry  # keep the user's env, disabled, ...
+    changed = current != merged
+    backup = None
+    if changed:
+        servers[SERVER_NAME] = merged
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if existed:
+            backup = path.with_name(path.name + ".bak")
+            shutil.copy2(path, backup)
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        if existed:
+            shutil.copymode(path, tmp)
+        os.replace(tmp, path)
+    return {"client": client, "file": str(path), "created": not existed, "changed": changed,
+            "backup": str(backup) if backup else None, "servers": sorted(servers), "entry": merged}
 
 
 def info() -> dict:
