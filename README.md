@@ -172,6 +172,16 @@ publishes to PyPI (trusted publishing, no stored token), builds binaries for
 Linux, macOS and Windows and attaches them with `SHA256SUMS` to the GitHub
 release.
 
+To repair the files on an existing release (for example when the wheel or
+sdist attached to it are not the bytes on PyPI): Actions > release > Run
+workflow, use the workflow from `main`, and enter the existing tag (e.g.
+`v0.2.1`). It does not publish to PyPI again; it downloads that version's
+wheel and sdist from PyPI (SHA-256 checked), rebuilds the binaries from the
+tag, replaces the release files and `SHA256SUMS`, and fails if the attached
+wheel or sdist differ from PyPI. Check afterwards with
+`gh api repos/kinetixai-ai/kx/releases/tags/<tag>` (asset `digest`) against
+`https://pypi.org/pypi/kinetixai/<version>/json`.
+
 ## License
 
 MIT. Copyright (c) 2026 Rohit S Patel / Narmadya Innovations.
