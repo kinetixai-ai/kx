@@ -15,15 +15,17 @@ open-source agents can use all of it. macOS, Linux and Windows, Python 3.10+.
 | Windows (PowerShell) | `irm https://kinetixai.ai/install.ps1 \| iex` |
 | Any OS, PyPI | `pipx install "kinetixai[rag,mcp]"` |
 | From source | `pipx install "git+https://github.com/kinetixai-ai/kx.git"` |
-| No Python | standalone `kx` binaries: coming with the first release |
+| No Python | standalone binaries on [GitHub Releases](https://github.com/kinetixai-ai/kx/releases/latest): `kx-linux-x86_64`, `kx-macos-arm64`, `kx-windows-x86_64.exe` (check them against `SHA256SUMS`) |
 
-The installers never use sudo/Administrator, check for Python 3.10+, verify the
+kx is on PyPI as [`kinetixai`](https://pypi.org/project/kinetixai/). The
+installers never use sudo/Administrator, check for Python 3.10+, verify the
 SHA-256 of the wheel they download, keep it in `~/.kinetixai/wheels` (so
 `pipx reinstall` / `pipx upgrade` keep working), and use pipx if present
-(otherwise a venv in `~/.kinetixai`). They never install from PyPI unless you set
-`KX_SOURCE=pypi`: kx is not published there yet, and an unclaimed name must not
-be installed by accident. Options: `KX_EXTRAS` (default `rag,mcp`), `KX_SOURCE=site|pypi|git`,
-`KX_WHEEL=<local wheel>`, `KX_NO_PIPX=1`, and on Windows `KX_NO_MODIFY_PATH=1`.
+(otherwise a venv in `~/.kinetixai`). By default they install the release
+wheel published on kinetixai.ai; set `KX_SOURCE=pypi` to install from PyPI or
+`KX_SOURCE=git` to install from this repository. Options: `KX_EXTRAS` (default
+`rag,mcp`), `KX_SOURCE=site|pypi|git`, `KX_WHEEL=<local wheel>`, `KX_NO_PIPX=1`,
+and on Windows `KX_NO_MODIFY_PATH=1`.
 
 Extras: `rag` (pypdf, to read PDFs), `mcp` (the agent server), `keyring` (token
 in the OS keychain), `all`. Add one later with `pipx inject kinetixai pypdf`.
@@ -87,6 +89,18 @@ says so on every answer.
 `search_papers`, `get_paper`, `find_code`, `find_models`, `find_datasets`,
 `library_search`, `rag_ask`. Works with MCP SDK 1.x and 2.x. For Open WebUI,
 expose it through mcpo: `uvx mcpo --port 8000 -- kx mcp`.
+
+`kx mcp --config <client>` only prints a snippet; it never edits your files.
+
+Next release (unreleased; not in 0.2.1 on PyPI):
+
+- `kx mcp --config antigravity` for Antigravity
+  (`~/.gemini/config/mcp_config.json`, or `<workspace>/.agents/mcp_config.json`).
+- `kx mcp --config <client> --write [--file PATH]` for the JSON clients
+  (antigravity, cursor, claude-desktop, cline with `--file`): adds only the
+  `kinetixai` entry under `mcpServers`, keeps every other server and setting,
+  saves the previous file as `<file>.bak`, and leaves a file it cannot parse
+  untouched.
 
 ## Configure
 
