@@ -43,7 +43,7 @@ def test_every_client_has_a_snippet(client):
 
 
 def test_windows_paths_are_escaped_in_every_format():
-    cmd = r"C:\Users\Rohit\.local\bin\kx.exe"
+    cmd = r"C:\Users\alex\.local\bin\kx.exe"
     for client in mcp_server.CLIENTS:
         s = mcp_server.config_snippet(client, cmd)["snippet"]
         if s.lstrip().startswith("{"):
@@ -52,7 +52,7 @@ def test_windows_paths_are_escaped_in_every_format():
                 c = e.get("command")
                 commands.append(c.get("path") if isinstance(c, dict) else c)
             assert cmd in commands, s
-        elif client not in ("open-webui", "claude-code"):
+        elif mcp_server.config_snippet(client, cmd)["format"] != "shell":
             assert json.dumps(cmd) in s  # double-quoted, backslashes escaped (YAML/TOML-safe)
 
 
@@ -145,3 +145,26 @@ def test_doctor_reports_which_build_is_running():
     ch = doctor_mod.run(offline=True)
     assert ch["paths"]["running"] and ch["paths"]["package"]
     assert "primers" in ch["commands"]
+
+
+def test_cursor_and_claude_code_snippets():
+    cur = json.loads(mcp_server.config_snippet("cursor", "/opt/kx")["snippet"])["mcpServers"]["kinetixai"]
+    assert cur == {"type": "stdio", "command": "/opt/kx", "args": ["mcp", "serve"]}  # Cursor marks type required
+    cc = mcp_server.config_snippet("claude-code", "/opt/my tools/kx")
+    assert cc["format"] == "shell"
+    assert cc["snippet"] == 'claude mcp add --transport stdio --scope user kinetixai -- "/opt/my tools/kx" mcp serve'
+    assert runner.invoke(cli.app, ["mcp", "--config", "claude-code", "--write"]).exit_code == 2
+
+
+def test_primer_tool_failures_are_tool_errors():
+    """build_primer/convert_document report their own failures with ok: false;
+    over MCP that must be a tool execution error (isError), like the research tools."""
+    pytest.importorskip("mcp")
+    failed = mcp_server._tool(mcp_server._check_ok)(
+        lambda: {"ok": False, "error": "this MCP client does not support sampling", "warnings": []})()
+    data = failed.model_dump(by_alias=True)  # SDK 2.x names the fields is_error/structured_content
+    assert data["isError"] is True
+    assert data["structuredContent"]["ok"] is False
+    assert "sampling" in data["structuredContent"]["error"]
+    ok = {"ok": True, "pdfs": []}
+    assert mcp_server._tool(mcp_server._check_ok)(lambda: ok)() == ok

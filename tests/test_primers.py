@@ -1177,8 +1177,8 @@ from kinetixai.primers import repo as repo_mod  # noqa: E402
 def test_subdirectory_urls_are_honoured():
     """A /tree/main/Folder URL means that folder. The path used to be
     discarded, so the repo root README was read instead."""
-    r = repo_mod.parse_url("https://github.com/rpaut03l/TS-01/tree/main/DSA%26T")
-    assert (r.owner, r.repo, r.ref, r.path) == ("rpaut03l", "TS-01", "main", "DSA&T")
+    r = repo_mod.parse_url("https://github.com/example-org/example-repo/tree/main/DSA%26T")
+    assert (r.owner, r.repo, r.ref, r.path) == ("example-org", "example-repo", "main", "DSA&T")
     assert r.is_file is False
 
 

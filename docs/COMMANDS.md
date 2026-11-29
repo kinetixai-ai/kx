@@ -1416,7 +1416,9 @@ use `--engine ollama`, `vllm`, `claude`, `gemini` or `outline` instead.
 | --- | --- | --- |
 | `kx mcp serve` | Run the server on stdio. | What the agent client runs. You rarely type it. |
 | `kx mcp` (no subcommand) | Same as `serve`. | |
-| `kx mcp install [CLIENT]` | Print the config that registers `kx` with a client. `claude-code` (default), `claude-desktop`, `cursor`, `goose`, `cline`, `continue`, `openhands`, `open-webui`. | Setting it up. It prints; it does not edit your files. |
+| `kx mcp install [CLIENT]` | Print the config that registers `kx` with a client. `claude-code` (default), `claude-desktop`, `cursor`, `antigravity`, `gemini-cli`, `codex`, `vscode`, `zed`, `goose`, `cline`, `continue`, `openhands`, `open-webui`. | Setting it up. It prints; it does not edit your files unless you pass `--write`. |
+| `--write [--file PATH]` | On `install` / `--config`, for clients whose config is JSON with `mcpServers` (claude-desktop, cursor, antigravity, gemini-cli; cline with `--file`): add only the `kinetixai` entry, keep every other server, save the old file as `.bak`. | Setting it up without hand-editing JSON. |
+| `--private-rag` | On `serve`, `install`, `--config`, `info`: allow `rag_ask` to return passages from your own documents to the agent. Off by default. | Only when you want the agent to read your indexed PDFs. |
 | `kx mcp --config CLIENT` | The same snippet, from the group callback. | |
 | `kx mcp info` / `kx mcp --info` | List the tools and whether the `mcp` package is installed. | Checking the install before debugging the agent. |
 | `--json` | JSON on stdout, on `install` and `info`. | |
@@ -1436,9 +1438,9 @@ mcp package installed: True
 ```
 
 ```
-# Claude Code (CLI): terminal
-claude mcp add kx -- /usr/local/bin/kx mcp serve
-# Then `claude mcp list` to verify. Ask Claude Code to build a primer and it will call kx directly.
+# Claude Code: terminal
+claude mcp add --transport stdio --scope user kinetixai -- /usr/local/bin/kx mcp serve
+# --scope user stores it in ~/.claude.json for all your projects; use --scope project to write .mcp.json in the current project instead.
 ```
 
 ```
@@ -1773,7 +1775,7 @@ agent side was not exercised here.
 ```bash
 # one-time setup
 kx mcp install claude-code
-claude mcp add kx -- /usr/local/bin/kx mcp serve
+claude mcp add --transport stdio --scope user kinetixai -- /usr/local/bin/kx mcp serve
 claude mcp list
 ```
 
