@@ -9,6 +9,7 @@ from __future__ import annotations
 import functools
 import inspect
 import json
+import logging
 import shutil
 import sys
 from pathlib import Path
@@ -64,9 +65,17 @@ def _safe(fn):
 def build_server():
     Server = _server_class()
     kwargs = {"instructions": INSTRUCTIONS}
-    if "version" in inspect.signature(Server.__init__).parameters:  # 2.x reports it in serverInfo
+    params = inspect.signature(Server.__init__).parameters
+    if "version" in params:  # 2.x reports it in serverInfo
         kwargs["version"] = __version__
+    if "log_level" in params:
+        # The SDK's default (INFO) logs every request, and httpx logs every URL
+        # a tool fetches, into the client's MCP log. Warnings and errors only.
+        kwargs["log_level"] = "WARNING"
     server = Server("kinetixai", **kwargs)
+    low = getattr(server, "_mcp_server", None)  # 1.x: without this serverInfo.version is the SDK's version
+    if "version" not in kwargs and low is not None and hasattr(low, "version"):
+        low.version = __version__
 
     @server.tool()
     @_safe
@@ -116,7 +125,9 @@ def build_server():
 
 
 def run() -> None:
-    build_server().run()  # stdio by default in both SDK versions
+    server = build_server()
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    server.run()  # stdio by default in both SDK versions
 
 
 # ── Ready-to-paste client configuration ──────────────────────────────────

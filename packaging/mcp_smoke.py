@@ -27,6 +27,11 @@ send({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
     "clientInfo": {"name": "kx-e2e", "version": "0"}}})
 init = recv(1)
 print("initialize ->", init["result"]["serverInfo"], "protocol", init["result"]["protocolVersion"])
+# serverInfo.version must be kx's own version (MCP SDK 1.x reported its own unless told).
+kx_version = subprocess.run(cmd[:-1] + ["--version"], capture_output=True, text=True,
+                            encoding="utf-8").stdout.split()[-1]
+if init["result"]["serverInfo"].get("version") != kx_version:
+    raise SystemExit(f"serverInfo.version {init['result']['serverInfo'].get('version')!r} != kx {kx_version!r}")
 send({"jsonrpc": "2.0", "method": "notifications/initialized"})
 send({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
 tools = recv(2)["result"]["tools"]

@@ -40,6 +40,12 @@ jobs:
       - run: pip install -e ".[dev]"
       - name: Unit tests (offline, every source mocked)
         run: pytest -q
+      - name: MCP tests with the 1.x SDK too (pyproject allows mcp>=1.25,<3)
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          pip install "mcp>=1.25,<2"
+          pytest -q tests/test_mcp_and_doctor.py tests/test_mcp_sdk_client.py tests/test_mcp_config_write.py
+          pip install "mcp>=1.25,<3"
       - name: Smoke test
         run: |
           set -eux
