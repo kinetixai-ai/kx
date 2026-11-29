@@ -42,7 +42,10 @@ jobs:
       # Ubuntu runners have it; macOS and Windows do not.
       - name: Pango for WeasyPrint (macOS)
         if: runner.os == 'macOS'
-        run: brew install pango
+        run: |
+          brew install pango
+          # setup-python's Python does not search Homebrew's lib directory.
+          echo "DYLD_FALLBACK_LIBRARY_PATH=$(brew --prefix)/lib" >> "$GITHUB_ENV"
       - name: Pango for WeasyPrint (Windows, MSYS2 on the runner)
         if: runner.os == 'Windows'
         run: |
