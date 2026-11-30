@@ -6,13 +6,14 @@ metadata found along the way (used for citations — never invented).
 """
 from __future__ import annotations
 
+import io
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import httpx
 
-from .. import net
+from .. import net, safety, urlguard
 from ..resolve import arxiv_id as _arxiv_id, resolve
 
 
@@ -65,12 +66,19 @@ class SourceMaterial:
     warnings: list[str] = field(default_factory=list)
 
 
-def _pptx_text(path: Path) -> str:
+def _pptx_text(data, max_slides: int = 300) -> str:
     try:
         from pptx import Presentation  # python-pptx, optional extra
     except ImportError:
         raise IngestError("reading .pptx needs python-pptx: pip install 'kinetixai[primers]'")
-    prs = Presentation(str(path))
+    src = io.BytesIO(data) if isinstance(data, (bytes, bytearray)) else str(data)
+    try:
+        prs = Presentation(src)
+    except Exception as exc:  # noqa: BLE001 - a corrupt deck is an input error
+        raise IngestError(f"could not read the .pptx ({exc.__class__.__name__}).")
+    if len(prs.slides) > max_slides:
+        raise IngestError(f"the deck has {len(prs.slides)} slides, over the {max_slides} slide limit "
+                          "(raise it with KX_MAX_SLIDES).")
     out: list[str] = []
     for i, slide in enumerate(prs.slides, 1):
         lines = [f"## Slide {i}"]
@@ -93,12 +101,20 @@ def _pptx_text(path: Path) -> str:
     return "\n\n".join(out)
 
 
-def _pdf_text(path: Path, max_pages: int = 60) -> str:
+def _pdf_text(data, max_pages: int = 60, warnings: list[str] | None = None) -> str:
     try:
         from pypdf import PdfReader
     except ImportError:
         raise IngestError("reading PDFs needs pypdf: pip install 'kinetixai[rag]'")
-    reader = PdfReader(str(path))
+    src = io.BytesIO(data) if isinstance(data, (bytes, bytearray)) else str(data)
+    try:
+        reader = PdfReader(src)
+        total = len(reader.pages)
+    except Exception as exc:  # noqa: BLE001 - a corrupt or encrypted PDF is an input error
+        raise IngestError(f"could not read the PDF ({exc.__class__.__name__}).")
+    if total > max_pages and warnings is not None:
+        warnings.append(f"the PDF has {total} pages; read the first {max_pages} "
+                        "(raise the limit with KX_MAX_PDF_PAGES).")
     pages = reader.pages[:max_pages]
     return "\n\n".join((p.extract_text() or "") for p in pages)
 
@@ -154,35 +170,73 @@ def _github_text(url: str, client: httpx.Client) -> tuple[str, list[str]]:
     return "\n\n".join(text_parts), warnings
 
 
+SUPPORTED_FILES = (".pptx", ".pdf", ".md", ".markdown", ".txt")
+
+
+def _local(source: str, policy: "safety.PathPolicy") -> SourceMaterial:
+    """A local source file, read only from inside the authorized directories."""
+    suffix = Path(source.strip()).suffix.lower()
+    if suffix not in SUPPORTED_FILES:
+        raise IngestError(f"unsupported source file type '{suffix or source}' "
+                          "(supported: .pptx, .pdf, .md, .txt).")
+    try:
+        path, data = policy.read_input(source)
+    except (safety.PathPolicyError, safety.LimitError) as exc:
+        raise IngestError(str(exc))
+    except FileNotFoundError:
+        raise IngestError(f"{source!r}: no such file in the authorized directories.")
+    except OSError as exc:
+        raise IngestError(f"could not read {source!r} ({exc.strerror or exc.__class__.__name__}).")
+    lim = policy.limits
+    if suffix == ".pptx":
+        return SourceMaterial(kind="pptx", name=path.name, text=_pptx_text(data, lim.max_slides))
+    if suffix == ".pdf":
+        warnings: list[str] = []
+        text = _pdf_text(data, lim.max_pdf_pages, warnings)
+        return SourceMaterial(kind="pdf", name=path.name, text=text, warnings=warnings)
+    raw = data.decode("utf-8", errors="replace")
+    text = clean_markdown(raw) if suffix != ".txt" else raw
+    return SourceMaterial(kind="markdown", name=path.name, text=text)
+
+
 def load(source: str | None, topic: str, client: httpx.Client | None = None,
-         max_files: int = 0) -> SourceMaterial:
-    """Build SourceMaterial from --source (or just the topic when None)."""
+         max_files: int = 0, policy: "safety.PathPolicy | None" = None) -> SourceMaterial:
+    """Build SourceMaterial from --source (or just the topic when None).
+
+    A local file is read only inside `policy`'s authorized directories (the
+    CLI default, cwd, when no policy is given). A URL must be an https GitHub
+    URL or an arXiv URL; nothing else is fetched."""
     if not source:
         return SourceMaterial(kind="topic", name=topic)
+    policy = policy or safety.PathPolicy.cli()
+    source = source.strip()
 
-    p = Path(source).expanduser()
-    if p.is_file():
-        suffix = p.suffix.lower()
-        if suffix == ".pptx":
-            return SourceMaterial(kind="pptx", name=p.name, text=_pptx_text(p))
-        if suffix == ".pdf":
-            return SourceMaterial(kind="pdf", name=p.name, text=_pdf_text(p))
-        if suffix in (".md", ".markdown", ".txt"):
-            raw = p.read_text(encoding="utf-8", errors="replace")
-            text = clean_markdown(raw) if suffix != ".txt" else raw
-            return SourceMaterial(kind="markdown", name=p.name, text=text)
-        raise IngestError(f"unsupported source file type '{suffix}' "
-                          "(supported: .pptx, .pdf, .md, .txt).")
+    has_scheme = bool(re.match(r"^[a-z][a-z0-9+.-]*://", source, re.I))
+    if not has_scheme and policy.is_local_candidate(source):
+        return _local(source, policy)
+    if not has_scheme and source.lower().startswith(("github.com/", "www.github.com/")):
+        source = "https://" + source
+        has_scheme = True
+    try:
+        gh = urlguard.github_source(source) if has_scheme else None
+    except urlguard.UrlPolicyError as exc:
+        raise IngestError(str(exc))
+    if has_scheme and gh is None and not _arxiv_id(source):
+        raise IngestError(f"'{source}' is not a source kx fetches: give an https GitHub URL, an arXiv "
+                          "id/URL or DOI, or a local .pptx/.pdf/.md/.txt file.")
 
     own_client = client is None
     client = client or net.client()
     try:
-        if "github.com" in source:
+        if gh:
             from . import repo as repo_mod
+            urlguard.restrict_client(client, urlguard.GITHUB_HOSTS, policy.limits.max_redirects)
             try:
-                digest = repo_mod.fetch(source, topic, client,
+                digest = repo_mod.fetch(gh, topic, client,
                                         max_files=max_files or repo_mod.DEFAULT_MAX_FILES)
             except repo_mod.RepoError as exc:
+                raise IngestError(str(exc))
+            except urlguard.UrlPolicyError as exc:
                 raise IngestError(str(exc))
             return SourceMaterial(kind="github", name=digest.ref.slug,
                                   text=digest.to_text(), warnings=digest.warnings,
@@ -195,8 +249,12 @@ def load(source: str | None, topic: str, client: httpx.Client | None = None,
             text = f"# {d.get('title')}\n\nAuthors: {', '.join(d.get('authors') or [])}\n\n" \
                    f"{d.get('abstract') or ''}"
             return SourceMaterial(kind="arxiv", name=source, text=text, papers=[d])
-        raise IngestError(
-            f"'{source}' is not an existing file, a GitHub URL, or an arXiv id/DOI.")
     finally:
         if own_client:
             client.close()
+    try:
+        return _local(source, policy)
+    except IngestError as exc:
+        if "no such file" in str(exc) or "unsupported source file type" in str(exc):
+            raise IngestError(f"'{source}' is not an existing file, a GitHub URL, or an arXiv id/DOI.")
+        raise

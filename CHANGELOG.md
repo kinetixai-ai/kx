@@ -1,6 +1,42 @@
 # Changelog
 
 ## 0.3.0 (unreleased)
+- Security: local file access and remote fetching are now confined.
+  - `convert_document` could read any file the user can read, and
+    `build_primer` / `convert_document` could write to any folder. Over MCP
+    both are now OFF by default and not listed in `tools/list`; turn them on
+    with `kx mcp --allow-file-tools --allow-dir <folder>` (or
+    `KX_MCP_FILE_TOOLS=1` / `kx config set mcp_file_tools on`, with
+    `KX_ALLOWED_DIRS` / `kx config set allowed_dirs`). Their paths must be
+    relative to an authorized folder; outputs go under `--output-dir`
+    (default: the first `--allow-dir`). `out_dir` defaults are now `primers`
+    and `convert`, relative to that folder.
+  - **Behaviour change (CLI):** `kx convert`, `kx primers build`,
+    `kx primers compare` and `kx primers autobuild` read sources and write
+    outputs only inside the current directory and `allowed_dirs` /
+    `KX_ALLOWED_DIRS`. A `--copy-to` you type and `primer_copy_to` remain
+    allowed as outputs.
+  - `..`, `~`, NUL bytes, Windows drive and UNC paths are rejected (absolute
+    paths too, over MCP). Roots are resolved with realpath; files are opened
+    one component at a time with `O_NOFOLLOW` (openat) on POSIX, so a symlink
+    below an authorized folder is refused, including one swapped in after
+    the check. Outputs are never written through an existing symlink.
+  - PDF downloads (`kx get --pdf`, `kx library add --pdf`) take their link from
+    third-party metadata; they are now https only (http is upgraded), refuse
+    private, loopback, link-local, CGNAT and cloud metadata addresses on every
+    redirect (at most 5), and check the content type, the `%PDF-` header and
+    a size cap. GitHub sources must be https and cannot be redirected off
+    GitHub's hosts; other URLs are not fetched as sources.
+  - WeasyPrint and Playwright no longer load any file or network resource
+    while rendering a primer.
+  - Limits with clear errors: source file size (`KX_MAX_INPUT_BYTES`, 25 MiB),
+    PDF pages read (`KX_MAX_PDF_PAGES`, 60, with a warning), slides
+    (`KX_MAX_SLIDES`, 300), total output (`KX_MAX_OUTPUT_BYTES`, 200 MiB),
+    downloads (`KX_MAX_DOWNLOAD_BYTES`, 100 MiB), MCP build time
+    (`KX_BUILD_TIMEOUT`, 1800 s over MCP) and MCP page/export counts. Over MCP
+    every refusal is a tool error (`isError: true`).
+  - `primers_catalog.yaml` and the docs no longer carry a personal absolute
+    `copy_to` path; set your own with `kx config set primer_copy_to`.
 - Includes everything in 0.2.2 below. `kx mcp serve`, `kx mcp install` and
   `kx mcp info` take `--private-rag`; `install` also takes `--write [--file]`
   (JSON clients with `mcpServers`: claude-desktop, cursor, antigravity,

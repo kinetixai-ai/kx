@@ -294,9 +294,9 @@ wherever you keep things — a notes folder, a shared drive, a repo.
 ```bash
 kx primers build --topic "Types of RAG" \
   --out-dir ./dist/rag \
-  --copy-to ~/My_Companies_Data/KinetixAI-AI/kx-cli/notes/
+  --copy-to ~/Notes/primers
 
-kx config set primer_copy_to ~/My_Companies_Data/KinetixAI-AI/kx-cli/notes/
+kx config set primer_copy_to ~/Notes/primers
 ```
 
 The copy keeps the `images/` subfolder. If the destination is unreachable

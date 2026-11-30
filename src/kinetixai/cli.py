@@ -623,8 +623,9 @@ def _primer_errors():
     from .primers import builder as b, catalog as c, engines as e, ingest as i, renderer as r
     from .primers.exporters.images import ImageExportError
     from .primers.exporters.pptx import PptxExportError
+    from .safety import LimitError, PathPolicyError
     return (e.EngineError, i.IngestError, r.RenderError, c.ManifestError,
-            b.MissingDependency, ImageExportError, PptxExportError)
+            b.MissingDependency, ImageExportError, PptxExportError, PathPolicyError, LimitError)
 
 
 def _check_engine(engine: str, primers_engines) -> str:
@@ -636,6 +637,18 @@ def _check_engine(engine: str, primers_engines) -> str:
         output.error(f"--engine must be one of: {', '.join(primers_engines.ALL_ENGINE_NAMES)}")
         raise typer.Exit(code=2)
     return name
+
+
+def _copy_target(copy_to: Optional[Path]) -> Optional[Path]:
+    raw = copy_to or (config.get("primer_copy_to", "") or None)
+    return Path(raw).expanduser() if raw else None
+
+
+def _cli_policy(copy_to: Optional[Path]):
+    """cwd + allowed_dirs for sources and outputs. A --copy-to folder you type
+    (or primer_copy_to) is your own second home, so it is an output too."""
+    from .safety import PathPolicy
+    return PathPolicy.cli(extra_outputs=[Path(copy_to).expanduser()] if copy_to else None)
 
 
 def _run_build(req, json_out: bool) -> dict:
@@ -748,7 +761,7 @@ def primers_build(
         api_base=api_base, num_ctx=num_ctx, mode=mode_v,
         min_sections=min_sections, relevance=relevance, max_files=max_files,
         verify_citations=verify_citations, out_dir=out_dir,
-        copy_to=copy_to or (config.get("primer_copy_to", "") or None))
+        copy_to=_copy_target(copy_to), policy=_cli_policy(copy_to))
     _run_build(req, json_out)
 
 
@@ -982,7 +995,7 @@ def convert(
         api_base=api_base, num_ctx=num_ctx, max_files=max_files,
         mode="iterative" if mode.startswith("iterative") else mode,
         out_dir=target_dir, style=style,
-        copy_to=copy_to or (config.get("primer_copy_to", "") or None))
+        copy_to=_copy_target(copy_to), policy=_cli_policy(copy_to))
     result = _run_build(req, json_out)
     if out:
         # Rename the file that was actually built. Guessing the name from the
@@ -992,7 +1005,12 @@ def convert(
             output.warn("--out was given but no PDF was produced (--pdfs 0?); "
                         "nothing to rename.")
         elif built.resolve() != out.resolve():
-            out.parent.mkdir(parents=True, exist_ok=True)
+            from .safety import PathPolicyError, guard_target
+            try:
+                guard_target(out)
+            except PathPolicyError as exc:
+                output.error(str(exc))
+                raise typer.Exit(code=1)
             os.replace(built, out)
             if not json_out:
                 output.console.print(f"[green]saved[/green] {out}")
@@ -1009,19 +1027,38 @@ PRIVATE_RAG_HELP = ("Let the rag_ask tool return passages from your own indexed 
                     "(off by default). With --config/install, adds the flag to the generated config.")
 
 
-def _serve(private_rag: bool = False) -> None:
+FILE_TOOLS_HELP = ("Turn on build_primer and convert_document, which read and write local files "
+                   "(off and unlisted by default). They work only inside --allow-dir folders. "
+                   "Same as KX_MCP_FILE_TOOLS=1 or `kx config set mcp_file_tools on`.")
+ALLOW_DIR_HELP = ("With --allow-file-tools: a folder the file tools may read sources from (repeatable). "
+                  "Also KX_ALLOWED_DIRS or `kx config set allowed_dirs`. Default: none.")
+OUTPUT_DIR_HELP = ("With --allow-file-tools: the folder the file tools write under. Default: the first "
+                   "allowed folder. Also KX_OUTPUT_DIR or `kx config set mcp_output_dir`.")
+
+
+def _dirs(values: Optional[List[Path]]) -> list[str]:
+    return [str(Path(v).expanduser().resolve()) for v in (values or [])]
+
+
+def _out(value: Optional[Path]) -> Optional[str]:
+    return str(Path(value).expanduser().resolve()) if value else None
+
+
+def _serve(private_rag: bool = False, allow_file_tools: bool = False,
+           allow_dirs: Optional[list[str]] = None, output_dir: Optional[str] = None) -> None:
     from . import mcp_server
     try:
-        mcp_server.run(private_rag=private_rag)
+        mcp_server.run(private_rag=private_rag, allow_file_tools=allow_file_tools,
+                       allow_dirs=allow_dirs, output_dir=output_dir)
     except mcp_server.MissingMcp as exc:
         output.error(str(exc))
         raise typer.Exit(code=1)
 
 
-def _print_snippet(client: str, json_out: bool, private_rag: bool = False) -> None:
+def _print_snippet(client: str, json_out: bool, private_rag: bool = False, **file_opts) -> None:
     from . import mcp_server
     try:
-        snip = mcp_server.config_snippet(client, private_rag=private_rag)
+        snip = mcp_server.config_snippet(client, private_rag=private_rag, **file_opts)
     except ValueError as exc:
         output.error(str(exc))
         raise typer.Exit(code=2)
@@ -1034,13 +1071,13 @@ def _print_snippet(client: str, json_out: bool, private_rag: bool = False) -> No
         output.err.print(f"# {snip['note']}")
 
 
-def _write_config(client: str, file: Optional[Path], json_out: bool, private_rag: bool) -> None:
+def _write_config(client: str, file: Optional[Path], json_out: bool, private_rag: bool, **file_opts) -> None:
     from . import mcp_server
     if client not in mcp_server.CLIENTS:
         output.error(f"unknown client {client!r}; choose from: {', '.join(mcp_server.CLIENTS)}")
         raise typer.Exit(code=2)
     try:
-        res = mcp_server.write_config(client, file, private_rag=private_rag)
+        res = mcp_server.write_config(client, file, private_rag=private_rag, **file_opts)
     except ValueError as exc:
         output.error(str(exc))
         raise typer.Exit(code=2)
@@ -1060,19 +1097,30 @@ def _write_config(client: str, file: Optional[Path], json_out: bool, private_rag
                              f"Restart {mcp_server.CLIENTS[client]} to load it.[/dim]", soft_wrap=True)
 
 
-def _config_or_write(client: str, write: bool, file: Optional[Path], json_out: bool, private_rag: bool) -> None:
+def _file_opts(allow_file_tools: bool, allow_dir: Optional[List[Path]], output_dir: Optional[Path]) -> dict:
+    from . import mcp_server
+    allow_file_tools = mcp_server.file_tools_enabled(allow_file_tools)
+    if (allow_dir or output_dir) and not allow_file_tools:
+        output.error("--allow-dir and --output-dir only apply with --allow-file-tools.")
+        raise typer.Exit(code=2)
+    return {"allow_file_tools": allow_file_tools, "allow_dirs": _dirs(allow_dir),
+            "output_dir": _out(output_dir)}
+
+
+def _config_or_write(client: str, write: bool, file: Optional[Path], json_out: bool, private_rag: bool,
+                     **file_opts) -> None:
     if file and not write:
         output.error("--file only applies with --write.")
         raise typer.Exit(code=2)
     if write:
-        _write_config(client, file, json_out, private_rag)
+        _write_config(client, file, json_out, private_rag, **file_opts)
     else:
-        _print_snippet(client, json_out, private_rag)
+        _print_snippet(client, json_out, private_rag, **file_opts)
 
 
-def _print_info(json_out: bool, private_rag: bool = False) -> None:
+def _print_info(json_out: bool, private_rag: bool = False, **file_opts) -> None:
     from . import mcp_server
-    data = mcp_server.info(private_rag=private_rag)
+    data = mcp_server.info(private_rag=private_rag, **file_opts)
     if json_out:
         output.emit_json(data)
     else:
@@ -1080,6 +1128,19 @@ def _print_info(json_out: bool, private_rag: bool = False) -> None:
         output.console.print(f"mcp package installed: {data['mcp_installed']}")
         output.console.print("rag_ask over your own documents: "
                              + ("on (--private-rag)" if private_rag else "off (start with --private-rag to allow)"))
+        if data["file_tools"]:
+            dirs = ", ".join(data.get("allowed_dirs") or []) or "none (add --allow-dir)"
+            output.console.print(f"file tools: on; read from {dirs}; write under "
+                                 f"{data.get('output_dir') or 'nothing (add --allow-dir or --output-dir)'}",
+                                 soft_wrap=True)
+        else:
+            output.console.print("file tools (build_primer, convert_document): off "
+                                 "(start with --allow-file-tools --allow-dir DIR to allow)")
+
+
+FILE_TOOLS_OPT = typer.Option(False, "--allow-file-tools", help=FILE_TOOLS_HELP)
+ALLOW_DIR_OPT = typer.Option(None, "--allow-dir", help=ALLOW_DIR_HELP)
+OUTPUT_DIR_OPT = typer.Option(None, "--output-dir", help=OUTPUT_DIR_HELP)
 
 
 @mcp_app.callback()
@@ -1094,32 +1155,40 @@ def mcp_main(
     file: Optional[Path] = typer.Option(None, "--file", help="With --write: the config file to update instead of the default."),
     info: bool = typer.Option(False, "--info", help="List the tools and whether the mcp package is installed."),
     private_rag: bool = typer.Option(False, "--private-rag", help=PRIVATE_RAG_HELP),
+    allow_file_tools: bool = FILE_TOOLS_OPT,
+    allow_dir: Optional[List[Path]] = ALLOW_DIR_OPT,
+    output_dir: Optional[Path] = OUTPUT_DIR_OPT,
     json_out: bool = JSON,
 ) -> None:
     """Run the server on stdio. `kx mcp` with no subcommand still works.
 
     rag_ask stays off unless you pass --private-rag: its answers carry text from your own documents
-    to the agent and to whichever model the agent uses."""
+    to the agent and to whichever model the agent uses. build_primer and convert_document stay off
+    (and unlisted) unless you pass --allow-file-tools, and then work only inside --allow-dir folders."""
     if ctx.invoked_subcommand is not None:
         return
+    opts = _file_opts(allow_file_tools, allow_dir, output_dir)
     if (write or file) and not config_for:
         output.error("--write and --file need --config CLIENT.")
         raise typer.Exit(code=2)
     if config_for:
-        _config_or_write(config_for, write, file, json_out, private_rag)
+        _config_or_write(config_for, write, file, json_out, private_rag, **opts)
         return
     if info or json_out:
-        _print_info(json_out, private_rag)
+        _print_info(json_out, private_rag, **opts)
         return
-    _serve(private_rag)
+    _serve(private_rag, **opts)
 
 
 @mcp_app.command("serve")
 def mcp_serve(
     private_rag: bool = typer.Option(False, "--private-rag", help=PRIVATE_RAG_HELP),
+    allow_file_tools: bool = FILE_TOOLS_OPT,
+    allow_dir: Optional[List[Path]] = ALLOW_DIR_OPT,
+    output_dir: Optional[Path] = OUTPUT_DIR_OPT,
 ) -> None:
     """Run the MCP server on stdio (what an agent client launches)."""
-    _serve(private_rag)
+    _serve(private_rag, **_file_opts(allow_file_tools, allow_dir, output_dir))
 
 
 @mcp_app.command("install")
@@ -1132,19 +1201,26 @@ def mcp_install(
                                     "(other servers kept, old file saved as .bak)."),
     file: Optional[Path] = typer.Option(None, "--file", help="With --write: the config file to update."),
     private_rag: bool = typer.Option(False, "--private-rag", help=PRIVATE_RAG_HELP),
+    allow_file_tools: bool = FILE_TOOLS_OPT,
+    allow_dir: Optional[List[Path]] = ALLOW_DIR_OPT,
+    output_dir: Optional[Path] = OUTPUT_DIR_OPT,
     json_out: bool = JSON,
 ) -> None:
     """Print (or with --write, apply) the configuration that registers kx with an agent client."""
-    _config_or_write(client, write, file, json_out, private_rag)
+    _config_or_write(client, write, file, json_out, private_rag,
+                     **_file_opts(allow_file_tools, allow_dir, output_dir))
 
 
 @mcp_app.command("info")
 def mcp_info(
     private_rag: bool = typer.Option(False, "--private-rag", help=PRIVATE_RAG_HELP),
+    allow_file_tools: bool = FILE_TOOLS_OPT,
+    allow_dir: Optional[List[Path]] = ALLOW_DIR_OPT,
+    output_dir: Optional[Path] = OUTPUT_DIR_OPT,
     json_out: bool = JSON,
 ) -> None:
     """List the tools this server exposes and whether the mcp package is installed."""
-    _print_info(json_out, private_rag)
+    _print_info(json_out, private_rag, **_file_opts(allow_file_tools, allow_dir, output_dir))
 
 
 # ── Config ────────────────────────────────────────────────────────────────
@@ -1200,21 +1276,31 @@ def _resolve(ident: str, client: httpx.Client) -> Paper | None:
     return resolve(ident, client)
 
 
+PDF_TYPES = ("application/pdf", "application/x-pdf", "application/octet-stream", "binary/octet-stream")
+
+
 def _download(paper: Paper, out: Path, client: httpx.Client) -> Path:
+    """Fetch a paper's PDF. The link comes from third-party metadata, so it
+    goes through urlguard: https only, public addresses only (checked on
+    every redirect), a PDF content type and a size cap."""
+    from . import safety, urlguard
     out = Path(out).expanduser()
     out.mkdir(parents=True, exist_ok=True)
     raw = paper.arxiv_id or paper.doi or "paper"
     name = re.sub(r"[^A-Za-z0-9._-]", "_", raw)  # safe on every filesystem, Windows included
-    dest = out / f"{name}.pdf"
-    tmp = dest.with_suffix(".part")
+    dest = safety.guard_target(out / f"{name}.pdf")
+    tmp = safety.guard_target(dest.with_suffix(".part"))
+    limits = safety.Limits.from_env()
     try:
-        with client.stream("GET", paper.pdf_url) as resp:
-            if resp.status_code >= 400:
-                raise net.SourceError("PDF", f"download failed (HTTP {resp.status_code}).")
-            with open(tmp, "wb") as fh:
-                for chunk in resp.iter_bytes():
-                    fh.write(chunk)
+        with open(tmp, "wb") as fh:
+            urlguard.fetch_to(client, paper.pdf_url, fh, max_bytes=limits.max_download_bytes,
+                              max_redirects=limits.max_redirects, content_types=PDF_TYPES,
+                              magic=b"%PDF-")
+    except urlguard.UrlPolicyError as exc:
+        tmp.unlink(missing_ok=True)
+        raise net.SourceError("PDF", str(exc))
     except httpx.HTTPError as exc:
+        tmp.unlink(missing_ok=True)
         raise net.SourceError("PDF", f"download failed ({exc.__class__.__name__}).")
     os.replace(tmp, dest)
     return dest

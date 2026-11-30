@@ -59,6 +59,10 @@ expected = {"search_papers", "get_paper", "find_code", "find_models", "find_data
 missing = expected - {t["name"] for t in tools}
 if missing:
     raise SystemExit(f"missing tools: {sorted(missing)}")
+# File tools read and write local files: unlisted unless --allow-file-tools.
+leaked = {"build_primer", "convert_document"} & {t["name"] for t in tools}
+if leaked:
+    raise SystemExit(f"file tools listed without --allow-file-tools: {sorted(leaked)}")
 p.stdin.close(); p.wait(timeout=10)
 
 # Opted in: rag_ask answers from the local index.

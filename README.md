@@ -182,6 +182,14 @@ expose it through mcpo: `uvx mcpo --port 8000 -- kx mcp`.
 
 `kx mcp --config <client>` only prints a snippet; it never edits your files.
 
+`build_primer` and `convert_document` read and write local files, so from
+0.3.0 they are off and unlisted unless you start the server with
+`kx mcp --allow-file-tools --allow-dir <folder>`. They then read only inside
+that folder (relative paths; no `..`, `~`, absolute paths or symlinks) and
+write only under it (or `--output-dir`). `kx convert` and `kx primers build`
+read and write inside the current directory, plus any folders in
+`kx config set allowed_dirs` or `KX_ALLOWED_DIRS`.
+
 Next release (0.2.2, unreleased; not in 0.2.1 on PyPI):
 
 - **`rag_ask` is off unless you opt in.** Its answers carry passages from your

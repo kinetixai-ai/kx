@@ -15,6 +15,13 @@ rag_ask returns passages from the user's own documents to the agent (and so
 to whatever model the agent uses). It answers only when the server was
 started with --private-rag; otherwise it returns an error that says how to
 turn it on.
+
+build_primer and convert_document read and write local files, so they are
+off by default and not even listed in tools/list. `kx mcp --allow-file-tools`
+(or KX_MCP_FILE_TOOLS=1, or `kx config set mcp_file_tools on`) turns them on,
+and then they read only inside the directories given with --allow-dir (or
+KX_ALLOWED_DIRS / `allowed_dirs`) and write only under --output-dir (default:
+the first allowed directory). See kinetixai.safety.
 """
 from __future__ import annotations
 
@@ -35,16 +42,46 @@ INSTRUCTIONS = (
     "arXiv id) to GitHub implementations and Hugging Face models and datasets. library_search searches the "
     "user's local paper library. rag_ask answers from passages of the user's own documents; it only works when "
     "the user started the server with --private-rag. search_verified_papers returns only domain-relevant "
-    "sources for a topic. build_primer compiles a 'Story to Silicon' A4 primer (PDF, PNG, PPTX, JSON) from a "
-    "topic; convert_document does the same from an existing deck, paper or repo. Both can borrow YOUR model for "
-    "the writing by passing engine='mcp', which needs no API key on the user's machine. A failed call comes back "
-    "with isError true and an error message; partial results from the sources that did answer are kept."
+    "sources for a topic. A failed call comes back with isError true and an error message; partial results "
+    "from the sources that did answer are kept."
+)
+FILE_TOOLS_INSTRUCTIONS = (
+    " build_primer compiles a 'Story to Silicon' A4 primer (PDF, PNG, PPTX, JSON) from a topic; "
+    "convert_document does the same from an existing deck, paper or repo. Local paths must be RELATIVE to the "
+    "directories the user authorized; outputs are written under the user's output folder. Both can borrow YOUR "
+    "model for the writing by passing engine='mcp', which needs no API key on the user's machine."
 )
 
 PRIVATE_RAG_FLAG = "--private-rag"
+FILE_TOOLS_FLAG = "--allow-file-tools"
+ALLOW_DIR_FLAG = "--allow-dir"
+OUTPUT_DIR_FLAG = "--output-dir"
 
+# Listed by default. FILE_TOOLS read and write local files and are listed
+# only when the server was started with --allow-file-tools.
 TOOLS = ["search_papers", "get_paper", "find_code", "find_models", "find_datasets", "library_search",
-         "rag_ask", "search_verified_papers", "build_primer", "convert_document"]
+         "rag_ask", "search_verified_papers"]
+FILE_TOOLS = ["build_primer", "convert_document"]
+ALL_TOOLS = TOOLS + FILE_TOOLS
+
+# Bounds on what one MCP call may ask for.
+MAX_PAGES = 42
+MAX_IMAGES = 42
+MAX_COPIES = 5
+
+
+def listed_tools(allow_file_tools: bool = False) -> list[str]:
+    return list(ALL_TOOLS) if allow_file_tools else list(TOOLS)
+
+
+def file_tools_enabled(flag: bool = False) -> bool:
+    """On with --allow-file-tools, KX_MCP_FILE_TOOLS=1 or `mcp_file_tools on`."""
+    if flag:
+        return True
+    if os.environ.get("KX_MCP_FILE_TOOLS", "").strip().lower() in ("1", "true", "on", "yes"):
+        return True
+    from . import config
+    return config.get("mcp_file_tools", "off") == "on"
 
 
 class MissingMcp(Exception):
@@ -160,9 +197,20 @@ def _sort(sort: str) -> str:
     return sort
 
 
-def build_server(private_rag: bool = False):
+def _bounded(value, name: str, lo: int, hi: int) -> int:
+    try:
+        n = int(value)
+    except (TypeError, ValueError):
+        raise ToolInputError(f"{name} must be a whole number.")
+    if not lo <= n <= hi:
+        raise ToolInputError(f"{name} must be between {lo} and {hi}.")
+    return n
+
+
+def build_server(private_rag: bool = False, allow_file_tools: bool = False,
+                 allow_dirs: list[str] | None = None, output_dir: str | None = None):
     Server = _server_class()
-    kwargs = {"instructions": INSTRUCTIONS}
+    kwargs = {"instructions": INSTRUCTIONS + (FILE_TOOLS_INSTRUCTIONS if allow_file_tools else "")}
     params = inspect.signature(Server.__init__).parameters
     if "version" in params:  # 2.x reports it in serverInfo
         kwargs["version"] = __version__
@@ -247,10 +295,15 @@ def build_server(private_rag: bool = False):
         return {"ok": True, "topic": topic, "papers": kept, "dropped": notes,
                 "warnings": raw.get("warnings") or []}
 
+    if not allow_file_tools:
+        return server
+    from .safety import PathPolicy
+    policy = PathPolicy.mcp(allow_dirs, output_dir)
+
     @server.tool()
     @_tool(_check_ok)
     def build_primer(topic: str, pages: int = 8, personas: str = "student",
-                     out_dir: str = "./dist/primers", engine: str = "mcp",
+                     out_dir: str = "primers", engine: str = "mcp",
                      model: str | None = None, pdfs: int = 1, images: int = 0,
                      ppts: int = 0, json_bundles: int = 1,
                      watermark: str = "Narmadya Innovations") -> dict:
@@ -260,22 +313,25 @@ def build_server(private_rag: bool = False):
         engine='mcp' (the default here) asks YOU to write the pages, so no API key is
         needed on the user's machine; use 'ollama', 'vllm', 'claude', 'gemini' or
         'openai' to run a model directly, or 'outline' for a draft with no model at all.
-        Writes files to out_dir and returns their paths."""
-        return _run_primer(server, topic=topic, source=None, pages=pages, personas=personas,
-                           out_dir=out_dir, engine=engine, model=model, pdfs=pdfs,
-                           images=images, ppts=ppts, json_bundles=json_bundles,
-                           watermark=watermark)
+        out_dir is a folder RELATIVE to the user's authorized output folder.
+        Writes files there and returns their paths."""
+        return _run_primer(server, policy, topic=_need_text(topic, "topic"), source=None,
+                           pages=pages, personas=personas, out_dir=out_dir, engine=engine,
+                           model=model, pdfs=pdfs, images=images, ppts=ppts,
+                           json_bundles=json_bundles, watermark=watermark)
 
     @server.tool()
     @_tool(_check_ok)
     def convert_document(source: str, topic: str | None = None, pages: int = 8,
-                         personas: str = "professional", out_dir: str = "./dist/convert",
+                         personas: str = "professional", out_dir: str = "convert",
                          engine: str = "mcp", model: str | None = None, pdfs: int = 1,
                          images: int = 0, ppts: int = 0, json_bundles: int = 1,
                          watermark: str = "Narmadya Innovations") -> dict:
-        """Turn an existing .pptx, .pdf, .md file, a GitHub repo URL, or an arXiv id/DOI
-        into the same 8-page primer format. Same engine options as build_primer."""
-        return _run_primer(server, topic=topic or source, source=source, pages=pages,
+        """Turn an existing .pptx, .pdf, .md or .txt file, an https GitHub repo URL, or an
+        arXiv id/DOI into the same 8-page primer format. A local file path must be RELATIVE
+        to a directory the user authorized. Same engine options as build_primer."""
+        source = _need_text(source, "source")
+        return _run_primer(server, policy, topic=topic or source, source=source, pages=pages,
                            personas=personas, out_dir=out_dir, engine=engine, model=model,
                            pdfs=pdfs, images=images, ppts=ppts, json_bundles=json_bundles,
                            watermark=watermark)
@@ -334,10 +390,19 @@ def _in_worker_thread() -> bool:
         return False
 
 
-def _run_primer(server, *, topic, source, pages, personas, out_dir, engine, model,
+def _run_primer(server, policy, *, topic, source, pages, personas, out_dir, engine, model,
                 pdfs, images, ppts, json_bundles, watermark) -> dict:
     """Shared body for build_primer and convert_document."""
     from .primers import builder as primer_builder, engines as primer_engines
+
+    pages = _bounded(pages, "pages", 1, MAX_PAGES)
+    pdfs = _bounded(pdfs, "pdfs", 0, MAX_COPIES)
+    images = _bounded(images, "images", 0, MAX_IMAGES)
+    ppts = _bounded(ppts, "ppts", 0, MAX_COPIES)
+    json_bundles = _bounded(json_bundles, "json_bundles", 0, MAX_COPIES)
+    out_dir = _need_text(out_dir, "out_dir")
+    # Refuse a bad path before any model is asked to write anything.
+    policy.output_dir(out_dir, create=False)
 
     engine = primer_engines.canonical(engine)
     if engine == "mcp":
@@ -353,7 +418,8 @@ def _run_primer(server, *, topic, source, pages, personas, out_dir, engine, mode
         topic=topic, source=source, pages=int(pages),
         personas=[p.strip() for p in str(personas).split(",") if p.strip()],
         pdfs=int(pdfs), images=int(images), ppts=int(ppts), jsons=int(json_bundles),
-        watermark=watermark, engine=engine, model=model, out_dir=Path(out_dir))
+        watermark=watermark, engine=engine, model=model, out_dir=out_dir, copy_to=None,
+        policy=policy)
     try:
         result = primer_builder.build(req)
     finally:
@@ -363,8 +429,10 @@ def _run_primer(server, *, topic, source, pages, personas, out_dir, engine, mode
 
 
 
-def run(private_rag: bool = False) -> None:
-    server = build_server(private_rag=private_rag)
+def run(private_rag: bool = False, allow_file_tools: bool = False,
+        allow_dirs: list[str] | None = None, output_dir: str | None = None) -> None:
+    server = build_server(private_rag=private_rag, allow_file_tools=file_tools_enabled(allow_file_tools),
+                          allow_dirs=allow_dirs, output_dir=output_dir)
     logging.getLogger("httpx").setLevel(logging.WARNING)
     server.run()  # stdio by default in both SDK versions
 
@@ -412,16 +480,28 @@ def _shell_cmd(cmd: str) -> str:
     return f'"{cmd}"' if any(c.isspace() for c in cmd) else cmd
 
 
-def server_args(private_rag: bool = False) -> list[str]:
-    return ["mcp", "serve", PRIVATE_RAG_FLAG] if private_rag else ["mcp", "serve"]
+def server_args(private_rag: bool = False, allow_file_tools: bool = False,
+                allow_dirs: list[str] | None = None, output_dir: str | None = None) -> list[str]:
+    args = ["mcp", "serve"]
+    if private_rag:
+        args.append(PRIVATE_RAG_FLAG)
+    if allow_file_tools:
+        args.append(FILE_TOOLS_FLAG)
+        for d in allow_dirs or []:
+            args += [ALLOW_DIR_FLAG, str(d)]
+        if output_dir:
+            args += [OUTPUT_DIR_FLAG, str(output_dir)]
+    return args
 
 
-def config_snippet(client: str, cmd: str | None = None, private_rag: bool = False) -> dict:
+def config_snippet(client: str, cmd: str | None = None, private_rag: bool = False,
+                   allow_file_tools: bool = False, allow_dirs: list[str] | None = None,
+                   output_dir: str | None = None) -> dict:
     cmd = cmd or command_path()
-    args = server_args(private_rag)
+    args = server_args(private_rag, allow_file_tools, allow_dirs, output_dir)
     std = json.dumps({"mcpServers": {"kinetixai": {"command": cmd, "args": args}}}, indent=2)
     args_flow = json.dumps(args)  # ["mcp"] is valid JSON, YAML flow and TOML
-    words = " ".join(args)
+    words = " ".join(_shell_cmd(a) for a in args)
     home = "~"
     if client in ("claude-desktop",):
         path = {
@@ -531,12 +611,13 @@ def default_config_file(client: str) -> Path | None:
 
 
 def write_config(client: str, file: Path | str | None = None, cmd: str | None = None,
-                 private_rag: bool = False) -> dict:
+                 private_rag: bool = False, allow_file_tools: bool = False,
+                 allow_dirs: list[str] | None = None, output_dir: str | None = None) -> dict:
     """Add (or update) only the kinetixai entry under mcpServers in a JSON
     client config. Other servers and keys are kept as they are, an existing
     file is backed up to <file>.bak first, and a file kx cannot parse is left
     untouched."""
-    snip = config_snippet(client, cmd, private_rag)
+    snip = config_snippet(client, cmd, private_rag, allow_file_tools, allow_dirs, output_dir)
     if snip["format"] != "json":
         how = "Run the printed command instead." if snip["format"] == "shell" else "Paste the printed snippet instead."
         raise ValueError(f"--write supports JSON configs only; {CLIENTS[client]} uses {snip['format']}. {how}")
@@ -584,12 +665,21 @@ def write_config(client: str, file: Path | str | None = None, cmd: str | None = 
             "backup": str(backup) if backup else None, "servers": sorted(servers), "entry": merged}
 
 
-def info(private_rag: bool = False) -> dict:
+def info(private_rag: bool = False, allow_file_tools: bool = False,
+         allow_dirs: list[str] | None = None, output_dir: str | None = None) -> dict:
     try:
         _server_class()
         available = True
     except MissingMcp:
         available = False
-    return {"server": "kinetixai", "version": __version__, "transport": "stdio", "tools": TOOLS,
-            "mcp_installed": available, "command": [command_path(), *server_args(private_rag)],
-            "private_rag": private_rag, "clients": list(CLIENTS)}
+    enabled = file_tools_enabled(allow_file_tools)
+    data = {"server": "kinetixai", "version": __version__, "transport": "stdio",
+            "tools": listed_tools(enabled), "mcp_installed": available,
+            "command": [command_path(), *server_args(private_rag, allow_file_tools, allow_dirs, output_dir)],
+            "private_rag": private_rag, "file_tools": enabled, "clients": list(CLIENTS)}
+    if enabled:
+        from .safety import PathPolicy
+        pol = PathPolicy.mcp(allow_dirs, output_dir)
+        data["allowed_dirs"] = [str(p) for p in pol.input_roots]
+        data["output_dir"] = str(pol.output_base) if pol.output_base else None
+    return data

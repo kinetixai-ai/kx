@@ -92,8 +92,37 @@ def _pdf_weasyprint(html: str, out_pdf: Path) -> Path:
         raise RenderError(
             "PDF export needs WeasyPrint (pip install 'kinetixai[primers]') or "
             "Playwright (set KX_PDF_ENGINE=playwright after `playwright install chromium`).")
-    HTML(string=html).write_pdf(str(out_pdf))
+    HTML(string=html, url_fetcher=_offline_fetcher()).write_pdf(str(out_pdf))
     return out_pdf
+
+
+def _offline_fetcher():
+    """A WeasyPrint URL fetcher that loads data: URIs only.
+
+    The template is self-contained, so the renderer never needs a file or a
+    network resource. Without this, text that reached the HTML as markup
+    could make WeasyPrint read a local file (file://) or call a host on the
+    user's network while compiling the PDF."""
+    def refuse(url: str):
+        raise ValueError(f"kx does not load external resources while rendering ({url[:60]})")
+    try:
+        from weasyprint.urls import URLFetcher  # WeasyPrint >= 68
+    except ImportError:
+        from weasyprint import default_url_fetcher
+
+        def fetch(url, *args, **kwargs):
+            if url.startswith("data:"):
+                return default_url_fetcher(url, *args, **kwargs)
+            refuse(url)
+        return fetch
+
+    class _Offline(URLFetcher):
+        def fetch(self, url, headers=None):
+            if url.startswith("data:"):
+                return super().fetch(url, headers)
+            refuse(url)
+
+    return _Offline()
 
 
 def _pdf_playwright(html: str, out_pdf: Path) -> Path:
@@ -104,6 +133,8 @@ def _pdf_playwright(html: str, out_pdf: Path) -> Path:
     with sync_playwright() as pw:
         browser = pw.chromium.launch()
         page = browser.new_page()
+        # Same rule as WeasyPrint: no file or network fetches while rendering.
+        page.route("**/*", lambda route: route.abort())
         page.set_content(html, wait_until="networkidle")
         # bounding-box overflow check per page section (spec: compact upstream;
         # here we only report, we never silently clip)

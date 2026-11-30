@@ -57,7 +57,7 @@ jobs:
         if: matrix.os == 'ubuntu-latest'
         run: |
           pip install "mcp>=1.25,<2"
-          pytest -q tests/test_mcp_and_doctor.py tests/test_mcp_sdk_client.py tests/test_mcp_config_write.py tests/test_review_fixes.py
+          pytest -q tests/test_mcp_and_doctor.py tests/test_mcp_sdk_client.py tests/test_mcp_config_write.py tests/test_review_fixes.py tests/test_security.py
           pip install "mcp>=1.25,<3"
       - name: Smoke test
         run: |
