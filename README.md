@@ -15,15 +15,17 @@ open-source agents can use all of it. macOS, Linux and Windows, Python 3.10+.
 | Windows (PowerShell) | `irm https://kinetixai.ai/install.ps1 \| iex` |
 | Any OS, PyPI | `pipx install "kinetixai[rag,mcp]"` |
 | From source | `pipx install "git+https://github.com/kinetixai-ai/kx.git"` |
-| No Python | standalone `kx` binaries: coming with the first release |
+| No Python | standalone binaries on [GitHub Releases](https://github.com/kinetixai-ai/kx/releases/latest): `kx-linux-x86_64`, `kx-macos-arm64`, `kx-windows-x86_64.exe` (check them against `SHA256SUMS`) |
 
-The installers never use sudo/Administrator, check for Python 3.10+, verify the
+kx is on PyPI as [`kinetixai`](https://pypi.org/project/kinetixai/). The
+installers never use sudo/Administrator, check for Python 3.10+, verify the
 SHA-256 of the wheel they download, keep it in `~/.kinetixai/wheels` (so
 `pipx reinstall` / `pipx upgrade` keep working), and use pipx if present
-(otherwise a venv in `~/.kinetixai`). They never install from PyPI unless you set
-`KX_SOURCE=pypi`: kx is not published there yet, and an unclaimed name must not
-be installed by accident. Options: `KX_EXTRAS` (default `rag,mcp`), `KX_SOURCE=site|pypi|git`,
-`KX_WHEEL=<local wheel>`, `KX_NO_PIPX=1`, and on Windows `KX_NO_MODIFY_PATH=1`.
+(otherwise a venv in `~/.kinetixai`). By default they install the release
+wheel published on kinetixai.ai; set `KX_SOURCE=pypi` to install from PyPI or
+`KX_SOURCE=git` to install from this repository. Options: `KX_EXTRAS` (default
+`rag,mcp`), `KX_SOURCE=site|pypi|git`, `KX_WHEEL=<local wheel>`, `KX_NO_PIPX=1`,
+and on Windows `KX_NO_MODIFY_PATH=1`.
 
 Extras: `rag` (pypdf, to read PDFs), `mcp` (the agent server), `keyring` (token
 in the OS keychain), `all`. Add one later with `pipx inject kinetixai pypdf`.
@@ -56,7 +58,7 @@ kx rag index --path ~/papers
 kx rag ask "How does FlashAttention reduce HBM traffic?"
 
 # agents (MCP over stdio)
-kx mcp --config goose                # also: claude-desktop, cline, continue, openhands, open-webui, cursor
+kx mcp --config goose                # also: claude-desktop, cline, continue, openhands, open-webui, cursor, antigravity
 kx mcp                               # run the server
 
 # account (optional; only kx ask uses it)
@@ -87,6 +89,37 @@ says so on every answer.
 `search_papers`, `get_paper`, `find_code`, `find_models`, `find_datasets`,
 `library_search`, `rag_ask`. Works with MCP SDK 1.x and 2.x. For Open WebUI,
 expose it through mcpo: `uvx mcpo --port 8000 -- kx mcp`.
+
+`kx mcp --config <client>` only prints a snippet; it never edits your files.
+
+Next release (0.2.2, unreleased; not in 0.2.1 on PyPI):
+
+- **`rag_ask` is off unless you opt in.** Its answers carry passages from your
+  own indexed documents (your library's PDFs and any `--path` folder) to the
+  agent, and so to whatever model the agent uses, which may be a cloud model.
+  Start the server with `kx mcp --private-rag` to allow it, or generate a
+  config that does: `kx mcp --config <client> --private-rag [--write]`.
+  Without the flag `rag_ask` is still listed but returns an error saying how
+  to turn it on. `library_search` stays on: it returns your library entries
+  (title, authors, abstract, tags and the local PDF path, if any).
+- **Failures are MCP tool errors.** When every source a tool asked failed
+  (network, proxy, provider down) or an argument is invalid, the result has
+  `isError: true`. The first text block is the same JSON as before, now with
+  `"ok": false` and `"error"`; `structuredContent` holds the same object; a
+  second text block says what failed. If only some sources failed, the call
+  succeeds and lists the failures in `warnings`. Unknown tools and malformed
+  requests are handled by the MCP SDK.
+- `kx mcp --config antigravity` for Antigravity
+  (`~/.gemini/config/mcp_config.json`, or `<workspace>/.agents/mcp_config.json`).
+- `kx mcp --config claude-code` prints the `claude mcp add` command.
+- `kx mcp --config <client> --write [--file PATH]` for the JSON clients
+  (antigravity, cursor, claude-desktop, cline with `--file`): adds only the
+  `kinetixai` entry under `mcpServers`, keeps every other server and setting,
+  saves the previous file as `<file>.bak`, and leaves a file it cannot parse
+  untouched.
+- `kx doctor --strict` (alias `--exit-code`) exits 1 when a check fails
+  (Python version, an unreadable library file, a network probe). Without it
+  `kx doctor` still always exits 0.
 
 ## Configure
 
@@ -138,6 +171,16 @@ then `git tag vX.Y.Z && git push origin vX.Y.Z`. The release workflow
 publishes to PyPI (trusted publishing, no stored token), builds binaries for
 Linux, macOS and Windows and attaches them with `SHA256SUMS` to the GitHub
 release.
+
+To repair the files on an existing release (for example when the wheel or
+sdist attached to it are not the bytes on PyPI): Actions > release > Run
+workflow, use the workflow from `main`, and enter the existing tag (e.g.
+`v0.2.1`). It does not publish to PyPI again; it downloads that version's
+wheel and sdist from PyPI (SHA-256 checked), rebuilds the binaries from the
+tag, replaces the release files and `SHA256SUMS`, and fails if the attached
+wheel or sdist differ from PyPI. Check afterwards with
+`gh api repos/kinetixai-ai/kx/releases/tags/<tag>` (asset `digest`) against
+`https://pypi.org/pypi/kinetixai/<version>/json`.
 
 ## License
 
