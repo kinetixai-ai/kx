@@ -28,8 +28,19 @@ def warn(msg: str) -> None:
     err.print(f"[yellow]warning:[/yellow] {escape(str(msg))}", soft_wrap=True)
 
 
+# Set by cli.main() when the command line asks for --json, so that errors are
+# machine-readable too: one {"ok": false, "error": ...} object on stdout, in
+# addition to the human message on stderr. Exit codes are unchanged.
+JSON_ERRORS = False
+_json_error_emitted = False
+
+
 def error(msg: str) -> None:
+    global _json_error_emitted
     err.print(f"[red]error:[/red] {escape(str(msg))}", soft_wrap=True)
+    if JSON_ERRORS and not _json_error_emitted:
+        _json_error_emitted = True
+        emit_json({"ok": False, "error": str(msg)})
 
 
 def _short_authors(authors: list[str], n: int = 3) -> str:

@@ -759,6 +759,10 @@ def main() -> None:
             stream.reconfigure(errors="replace")
         except (AttributeError, ValueError):
             pass
+    args = sys.argv[1:]
+    if "--" in args:
+        args = args[: args.index("--")]
+    output.JSON_ERRORS = "--json" in args
     app()
 
 
