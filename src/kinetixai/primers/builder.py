@@ -15,12 +15,13 @@ cannot drag in another discipline's papers.
 """
 from __future__ import annotations
 
+import os
 import re
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Callable
+from typing import Any, Callable
 
-from .. import net
+from .. import net, safety
 from ..resolve import resolve
 from ..sources import aggregate
 from . import blueprint, engines, ingest, prompts, providers, renderer, schema, search
@@ -61,6 +62,13 @@ class BuildRequest:
     out_dir: Path = Path("./dist/primers")
     copy_to: Path | None = None        # a second home for the finished files
     style: str = "trifleet-8page"
+    # Where this build may read and write (safety.PathPolicy). None means the
+    # CLI default: the current directory plus the configured allowed_dirs.
+    policy: Any = None
+
+
+class BuildTimeout(safety.LimitError):
+    pass
 
 
 @dataclass
@@ -334,17 +342,56 @@ def _synthesize_single(req: BuildRequest, sources: list[dict], source_text: str,
 
 # ── pipeline ──────────────────────────────────────────────────────────────
 
+def _deadline_log(log: Callable[[str], None], seconds: int) -> Callable[[str], None]:
+    """Every stage logs, so checking the clock on each log line bounds the
+    build without threads: a page or stage that starts past the limit stops."""
+    if not seconds:
+        return log
+    import time
+    end = time.monotonic() + seconds
+
+    def checked(msg: str) -> None:
+        if time.monotonic() > end:
+            raise BuildTimeout(f"the build ran past its {seconds}s limit "
+                               "(raise it with KX_BUILD_TIMEOUT).")
+        log(msg)
+    return checked
+
+
+def _within_output_limit(paths: list[Path], limit: int) -> None:
+    total = safety.output_bytes(paths)
+    if total > limit:
+        raise safety.LimitError(f"the build wrote {total / safety.MiB:.1f} MiB, over the "
+                                f"{limit / safety.MiB:.0f} MiB output limit (raise it with "
+                                "KX_MAX_OUTPUT_BYTES).")
+
+
+def _subdir(parent: Path, name: str) -> Path:
+    d = parent / name
+    try:
+        os.mkdir(d)
+    except FileExistsError:
+        pass
+    safety.guard_target(d)
+    return d
+
+
 def build(req: BuildRequest, log: Callable[[str], None] = lambda s: None) -> BuildResult:
     warnings: list[str] = []
     if req.mode not in MODES:
         raise ValueError(f"mode must be one of: {', '.join(MODES)}")
     preflight(req)          # before any model call, never after
-    out_dir = Path(req.out_dir).expanduser()
-    out_dir.mkdir(parents=True, exist_ok=True)
+    policy = req.policy or safety.PathPolicy.cli()
+    limits = policy.limits
+    log = _deadline_log(log, limits.build_timeout_s)
+    # Both folders are checked before any model is called: a refused path
+    # should cost nothing.
+    out_dir = policy.output_dir(req.out_dir)
+    copy_to = policy.output_dir(req.copy_to, create=False) if req.copy_to else None
 
     # 1. ingest + research
     log("ingesting source material…")
-    material = ingest.load(req.source, req.topic, max_files=req.max_files)
+    material = ingest.load(req.source, req.topic, max_files=req.max_files, policy=policy)
     warnings.extend(material.warnings)
     if material.files:
         log(f"read {len(material.files)} files from {material.name}: "
@@ -427,17 +474,17 @@ def build(req: BuildRequest, log: Callable[[str], None] = lambda s: None) -> Bui
         # rendered later rather than repeated.
         rescue = out_dir / f"{slug}.primer.json"
         try:
-            jsonx.primer_to_json(primer.to_dict(), rescue)
+            jsonx.primer_to_json(primer.to_dict(), safety.guard_target(rescue))
         except Exception:  # noqa: BLE001 — the original error is the one to report
             pass
         else:
             log(f"rendering failed; the written pages are saved at {rescue}")
         raise
-    result.html_path = out_dir / f"{slug}.html"
+    result.html_path = safety.guard_target(out_dir / f"{slug}.html")
     result.html_path.write_text(html, encoding="utf-8")
 
     pdf_needed = req.pdfs > 0 or req.images > 0
-    pdf_path = out_dir / f"{slug}.pdf"
+    pdf_path = safety.guard_target(out_dir / f"{slug}.pdf")
     if pdf_needed:
         log("compiling vector PDF…")
         renderer.html_to_pdf(html, pdf_path)
@@ -445,23 +492,24 @@ def build(req: BuildRequest, log: Callable[[str], None] = lambda s: None) -> Bui
             result.pdf_paths.append(pdf_path)
     if req.images > 0:
         log(f"exporting {req.images} page PNGs at 300 DPI…")
-        result.png_paths = images_x.pdf_to_pngs(pdf_path, out_dir / "images",
+        result.png_paths = images_x.pdf_to_pngs(pdf_path, _subdir(out_dir, "images"),
                                                 count=req.images)
         if req.pdfs == 0:
             pdf_path.unlink(missing_ok=True)
     if req.ppts > 0:
         log("exporting editable .pptx…")
-        result.pptx_paths.append(pptx_x.primer_to_pptx(primer.to_dict(),
-                                                       out_dir / f"{slug}.pptx"))
+        result.pptx_paths.append(pptx_x.primer_to_pptx(
+            primer.to_dict(), safety.guard_target(out_dir / f"{slug}.pptx")))
     if req.jsons > 0:
         log("exporting Paper Lab JSON bundle…")
-        result.json_paths.append(jsonx.primer_to_json(primer.to_dict(),
-                                                      out_dir / f"{slug}.json"))
+        result.json_paths.append(jsonx.primer_to_json(
+            primer.to_dict(), safety.guard_target(out_dir / f"{slug}.json")))
+    _within_output_limit(result.files(), limits.max_output_bytes)
 
     # 6. optional second home (a notes folder, a shared drive, a repo)
-    if req.copy_to:
-        log(f"copying to {req.copy_to}…")
-        result.copied, notes = _copy_out(result.files(), Path(req.copy_to), slug)
+    if copy_to:
+        log(f"copying to {copy_to}…")
+        result.copied, notes = _copy_out(result.files(), copy_to, slug)
         warnings.extend(notes)
     return result
 
@@ -486,8 +534,12 @@ def _copy_out(files: list[Path], dest: Path, slug: str) -> tuple[list[Path], lis
         try:
             target = dest / ("images" if src.parent.name == "images" else "") / src.name
             target.parent.mkdir(parents=True, exist_ok=True)
+            safety.guard_target(target.parent)
+            safety.guard_target(target)
             shutil.copy2(src, target)
             written.append(target)
+        except safety.PathPolicyError as exc:
+            notes.append(f"did not copy {src.name}: {exc}")
         except OSError as exc:
             notes.append(f"could not copy {src.name} to {dest} ({exc.strerror or exc})")
     return written, notes
@@ -506,7 +558,9 @@ def compare_models(req: BuildRequest, models: list[str],
     import time
 
     out: list[dict] = []
-    base_dir = Path(req.out_dir).expanduser()
+    policy = req.policy or safety.PathPolicy.cli()
+    base_dir = policy.output_dir(req.out_dir)
+    req = replace(req, policy=policy)
     for model in models:
         slug = re.sub(r"[^a-z0-9]+", "-", model.lower()).strip("-") or "model"
         trial = replace(req, model=model, pages=req.pages, ppts=0, jsons=0,

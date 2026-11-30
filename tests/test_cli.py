@@ -60,7 +60,7 @@ def test_version_matches_pyproject():
     The release workflow checks this too, but only at tag time; this test
     catches the drift on the branch that caused it.
     """
-    import tomllib
+    import re
     from pathlib import Path
 
     from kinetixai import __version__
@@ -69,7 +69,10 @@ def test_version_matches_pyproject():
     pyproject = root / "pyproject.toml"
     if not pyproject.is_file():  # installed without the source tree
         return
-    declared = tomllib.load(pyproject.open("rb"))["project"]["version"]
+    # tomllib is 3.11+; kx supports 3.10, so read the line directly.
+    m = re.search(r'^version\s*=\s*"([^"]+)"', pyproject.read_text(encoding="utf-8"), re.M)
+    assert m, "no version line in pyproject.toml"
+    declared = m.group(1)
     assert __version__ == declared, (
         f"__init__.py says {__version__}, pyproject.toml says {declared}"
     )

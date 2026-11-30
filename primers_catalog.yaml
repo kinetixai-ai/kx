@@ -26,7 +26,9 @@ defaults:
   research_limit: 8
   personas: [student, professional]
   out_dir: ./dist/primers
-  copy_to: "/Users/rohitpatel/My_Companies_Data/KinetixAI-AI/kx-cli/notes/"
+  # No copy_to here: a second home is per machine. Set your own with
+  #   kx config set primer_copy_to <folder>
+  # (or add `copy_to: ./notes` for a folder inside this checkout).
 
 tracks:
   - topic: "Attention & Transformers"

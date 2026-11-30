@@ -9,7 +9,7 @@ from __future__ import annotations
 import httpx
 import pytest
 
-from kinetixai import net
+from kinetixai import net, urlguard
 from kinetixai.rag import ollama
 
 
@@ -18,6 +18,14 @@ def isolated(tmp_path, monkeypatch):
     monkeypatch.setenv("KX_CONFIG_DIR", str(tmp_path / "config"))
     monkeypatch.setenv("KX_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("KX_NO_KEYRING", "1")
+    # Builds in tests write under tmp_path, outside the cwd the CLI policy
+    # authorizes by default.
+    monkeypatch.setenv("KX_ALLOWED_DIRS", str(tmp_path))
+    for var in ("KX_OUTPUT_DIR", "KX_MCP_FILE_TOOLS", "KX_MAX_INPUT_BYTES", "KX_MAX_OUTPUT_BYTES",
+                "KX_MAX_DOWNLOAD_BYTES", "KX_MAX_PDF_PAGES", "KX_MAX_SLIDES", "KX_BUILD_TIMEOUT"):
+        monkeypatch.delenv(var, raising=False)
+    # Offline: every host "resolves" to a public documentation-free address.
+    monkeypatch.setattr(urlguard, "resolve", lambda host, port: ["93.184.216.34"])
     for var in ("KX_TOKEN", "KINETIXAI_ENDPOINT", "OLLAMA_HOST", "GITHUB_TOKEN", "GH_TOKEN",
                 "HF_TOKEN", "HUGGING_FACE_HUB_TOKEN"):
         monkeypatch.delenv(var, raising=False)

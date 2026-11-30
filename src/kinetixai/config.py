@@ -34,10 +34,19 @@ DEFAULTS: dict = {
     "primer_watermark": "Narmadya Innovations",
     # Where finished primers are copied in addition to --out-dir.
     "primer_copy_to": "",
+    # Folders kx may read sources from and write primers to, besides the
+    # current directory (CLI) - and the ONLY folders for the MCP file tools.
+    # Several are separated by os.pathsep (":" on macOS/Linux, ";" on Windows).
+    "allowed_dirs": "",
+    # MCP: the folder build_primer/convert_document write under (default:
+    # the first allowed directory), and whether those tools are on at all.
+    "mcp_output_dir": "",
+    "mcp_file_tools": "off",
 }
 INT_KEYS = {"limit"}
 # Settings that may be set back to empty to turn them off.
-BLANKABLE = {"primer_model", "primer_copy_to"}
+BLANKABLE = {"primer_model", "primer_copy_to", "allowed_dirs", "mcp_output_dir"}
+SWITCHES = {"mcp_file_tools"}
 URL_KEYS = {"endpoint", "ollama_url"}
 TOKEN_STORES = {"auto", "file"}
 KEYS = set(DEFAULTS) | {"token_store"}
@@ -86,6 +95,28 @@ def validate(key: str, value):
                 f"{', '.join(providers.NAMES)}. Run `kx primers engines` to see "
                 f"which are ready. Got {value!r}.")
         return name
+    if key in SWITCHES:
+        v = str(value).strip().lower()
+        if v in ("on", "true", "1", "yes"):
+            return "on"
+        if v in ("off", "false", "0", "no"):
+            return "off"
+        raise ValueError(f"{key} must be on or off.")
+    if key == "allowed_dirs":
+        dirs = []
+        for part in str(value).split(os.pathsep):
+            if not part.strip():
+                continue
+            folder = Path(part.strip()).expanduser().resolve()
+            if folder.exists() and not folder.is_dir():
+                raise ValueError(f"allowed_dirs must list folders, and {folder} is a file.")
+            dirs.append(str(folder))
+        return os.pathsep.join(dirs)
+    if key == "mcp_output_dir":
+        folder = Path(value).expanduser().resolve()
+        if folder.exists() and not folder.is_dir():
+            raise ValueError(f"mcp_output_dir must be a folder, and {folder} is a file.")
+        return str(folder)
     if key == "primer_copy_to":
         folder = Path(value).expanduser()
         if folder.exists() and not folder.is_dir():
