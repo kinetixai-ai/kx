@@ -105,6 +105,11 @@
 - New optional extra: `pip install 'kinetixai[primers]'`.
 
 ## 0.2.2 (unreleased, not on PyPI yet)
+- `--json` now applies to failures too: every error prints one
+  `{"ok": false, "error": "..."}` object on stdout as well as the usual
+  message on stderr. Exit codes are unchanged. Before, some commands
+  (`config get/set`, `library remove`, `login`, `ask`, `scholar`, `get`)
+  printed nothing on stdout when they failed.
 - MCP: `rag_ask` is off unless the server is started with `kx mcp --private-rag`
   (behaviour change). Its results carry passages from the user's own documents
   to the agent and its model. Without the flag the tool is still listed and
