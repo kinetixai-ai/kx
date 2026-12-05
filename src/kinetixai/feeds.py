@@ -110,7 +110,11 @@ def freshness(feed: dict, now: datetime | None = None) -> dict:
     as_of = parse_time(feed.get("as_of"))
     age = (now - as_of).total_seconds() / 3600 if as_of else None
     every = feed.get("refresh_hours")
-    stale = bool(every and age is not None and age > 2 * float(every) + 1)
+    block = feed.get("refresh") if isinstance(feed.get("refresh"), dict) else None
+    if block and block.get("status"):  # the site's own, truthful status wins
+        stale = block["status"] in LAGGING
+    else:
+        stale = bool(every and age is not None and age > 2 * float(every) + 1)
     return {"as_of": as_of.isoformat(timespec="minutes") if as_of else None,
             "age_hours": round(age, 1) if age is not None else None, "stale": stale}
 
@@ -225,3 +229,161 @@ def clear(endpoint: str | None = None, everything: bool = False) -> int:
 
 def env_offline() -> bool:
     return os.environ.get("KX_OFFLINE", "").strip().lower() in ("1", "true", "yes")
+
+
+# ── Live research data (/api/research/*) ─────────────────────────────────
+#
+# The /data/v1 feeds are the copy the site was built with. The site's research
+# refresh keeps a newer verified snapshot between deploys and reports, for
+# each feed, a truthful refresh status. These endpoints are public and
+# read-only; they never start a refresh. Older sites do not have them, so a
+# missing or failing endpoint is never an error here: kx keeps the build copy.
+
+LIVE_PATHS = {"feed": "/api/research/feed", "conferences": "/api/research/conferences",
+              "status": "/api/research/status"}
+LIVE_SECONDS = 300  # the site's Cache-Control max-age for feed and conferences
+STATUS_LABELS = {
+    "up_to_date": "up to date",
+    "update_delayed": "update delayed",
+    "using_last_verified_snapshot": "showing the last verified update",
+    "source_temporarily_unavailable": "source temporarily unavailable",
+}
+LAGGING = {"update_delayed", "source_temporarily_unavailable"}
+
+
+def research(which: str, *, endpoint: str | None = None, offline: bool = False, refresh: bool = False,
+             client: httpx.Client | None = None, required: bool = False) -> dict | None:
+    """GET /api/research/<which> with a short local cache. None when the site
+    does not have it or cannot be reached (unless required=True)."""
+    path = LIVE_PATHS[which]
+    ep = (endpoint or config.get("endpoint")).rstrip("/")
+    key = f"live-{which}"
+    cached, info = _read_cache(key, ep)
+    fresh = _now() - float(info.get("saved_at") or 0) < LIVE_SECONDS
+    if cached is not None and (offline or (fresh and not refresh)):
+        if cached.get("_absent"):
+            if required:
+                raise FeedError(f"{ep}{path} was not found. This needs the current kinetixai.ai.", 404)
+            return None
+        return dict(cached, _kx={"url": ep + path, "cached": True, "offline": offline})
+    if offline:
+        if required:
+            raise FeedError("no saved copy of the research status yet. Run it once online.")
+        return None
+    own = client is None
+    c = client or net.client(headers={"Accept": "application/json"})
+    try:
+        try:
+            r = net.request(c, "GET", ep + path, source=SOURCE, allow_404=True, retries=1)
+        except net.SourceError:
+            if cached is not None and not cached.get("_absent"):
+                return dict(cached, _kx={"url": ep + path, "cached": True, "offline": True})
+            if required:
+                raise
+            return None
+        if r is None:
+            _write_cache(key, ep, json.dumps({"_absent": True}), None)
+            if required:
+                raise FeedError(f"{ep}{path} was not found. This needs the current kinetixai.ai.", 404)
+            return None
+        try:
+            data = r.json()
+        except ValueError:
+            data = None
+        if not isinstance(data, dict) or data.get("ok") is False:
+            if required:
+                raise FeedError(f"{ep}{path} did not return research data.")
+            return None
+        _write_cache(key, ep, r.text, None)
+        return dict(data, _kx={"url": ep + path, "cached": False, "offline": False})
+    finally:
+        if own:
+            c.close()
+
+
+def _newer(a, b) -> bool:
+    ta, tb = parse_time(a), parse_time(b)
+    return bool(ta and (tb is None or ta > tb))
+
+
+def _live_sources(live: dict) -> list[dict]:
+    at = live.get("fetched_at")
+    out = []
+    for s in live.get("provenance") or live.get("sources") or []:
+        if isinstance(s, dict) and s.get("name"):
+            out.append({"name": s["name"], "url": s.get("site") or s.get("url"), "fetched_at": at})
+    return out
+
+
+def with_live(feed: dict, *, offline: bool = False, refresh: bool = False,
+              client: httpx.Client | None = None) -> dict:
+    """The build copy of the papers or venues feed, updated from the site's
+    latest verified snapshot when that is newer, with the site's refresh
+    status attached as feed["refresh"]."""
+    kind = feed.get("kind")
+    which = {"papers": "feed", "venues": "conferences"}.get(kind)
+    if not which:
+        return feed
+    live = research(which, offline=offline, refresh=refresh, client=client)
+    if not live:
+        return feed
+    out = dict(feed)
+    block = live.get("refresh") if isinstance(live.get("refresh"), dict) else None
+    if block:
+        out["refresh"] = {k: block.get(k) for k in ("status", "data_fetched_at", "last_success_at",
+                                                     "last_attempt_at", "refreshing", "every_hours",
+                                                     "delayed_after_hours")}
+        if block.get("every_hours"):
+            out["refresh_hours"] = block["every_hours"]
+    if live.get("origin") == "snapshot" and _newer(live.get("fetched_at"), feed.get("as_of")):
+        if kind == "papers" and live.get("papers"):
+            out.update(_papers_from_live(feed, live))
+        elif kind == "venues" and live.get("venues"):
+            out.update(_venues_from_live(feed, live))
+    meta = dict(out.get("_kx") or {})
+    meta["live_url"] = (live.get("_kx") or {}).get("url")
+    meta["freshness"] = freshness(out)
+    out["_kx"] = meta
+    return out
+
+
+def _papers_from_live(feed: dict, live: dict) -> dict:
+    labels = {c.get("id"): c.get("label") for c in live.get("categories") or [] if isinstance(c, dict)}
+    labels = {**{a["id"]: a.get("label") for a in feed.get("areas") or []}, **labels}
+    rows, counts = [], {}
+    for p in live["papers"]:
+        if not isinstance(p, dict) or not p.get("id") or not p.get("title"):
+            continue
+        area = p.get("category") or ""
+        counts[area] = counts.get(area, 0) + 1
+        rows.append({"arxiv_id": p["id"], "title": p["title"], "authors": p.get("authors") or "",
+                     "org": p.get("org"), "abstract": p.get("abstract") or "", "published": p.get("published"),
+                     "area": area, "area_label": labels.get(area) or area,
+                     "upvotes": p.get("upvotes") or 0, "github_stars": p.get("github_stars") or 0,
+                     "arxiv_url": p.get("arxiv_url") or f"https://arxiv.org/abs/{p['id']}", "hf_url": p.get("hf_url")})
+    areas = [dict(a, count=counts.get(a["id"], 0)) for a in feed.get("areas") or []]
+    known = {a["id"] for a in areas}
+    areas += [{"id": k, "label": labels.get(k) or k, "desc": "", "count": n} for k, n in counts.items() if k and k not in known]
+    return {"data": rows, "count": len(rows), "areas": areas, "as_of": live["fetched_at"],
+            "sources": _live_sources(live) or feed.get("sources")}
+
+
+def _venues_from_live(feed: dict, live: dict) -> dict:
+    by_id = {v.get("id"): v for v in live["venues"] if isinstance(v, dict)}
+    srcs = _live_sources(live)
+    label = ", ".join(s["name"] for s in srcs) or None
+    rows = []
+    for v in feed["data"]:
+        lv = by_id.get(v.get("id"))
+        if lv and lv.get("deadline_at"):
+            old = v.get("next") or {}
+            same = old.get("submission_at") == lv["deadline_at"]
+            nxt = dict(old, submission=lv.get("deadline"), submission_at=lv["deadline_at"],
+                       timezone=lv.get("tz") or old.get("timezone"), cfp_url=lv.get("cfp") or old.get("cfp_url"),
+                       location=lv.get("where") or old.get("location"), title=lv.get("title") or old.get("title"))
+            if not same:
+                nxt.update(source=label or old.get("source"), source_url=None)
+            v = dict(v, next=nxt)
+        rows.append(v)
+    return {"data": rows, "count": len(rows), "dated": sum(1 for v in rows if v.get("next")),
+            "as_of": live["fetched_at"], "sources": srcs or feed.get("sources")}

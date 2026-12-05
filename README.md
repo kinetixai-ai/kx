@@ -36,6 +36,7 @@ Then run `kx doctor`.
 ```bash
 # KinetixAI, dated and sourced
 kx radar                             # trending papers; --area agentic-ai, --areas, --open 3
+kx status                            # how current the radar and deadlines are, as the site reports it
 kx explain 1706.03762                # plain-language brief; --for engineer
 kx venues deadlines --within 60      # next submission deadlines, AoE, with countdowns
 kx venues show neurips
@@ -82,7 +83,10 @@ Every command takes `--json`, placed after the command (`kx search "rope" --json
 not `kx --json search`): ASCII-safe JSON on stdout, errors on stderr.
 
 KinetixAI data comes from versioned feeds on kinetixai.ai, kept on your machine
-for 10 minutes and revalidated after that. If the site cannot be reached, kx
+for 10 minutes and revalidated after that. When the site has a newer verified
+update of the Research Radar or the deadlines, kx uses it, and shows the
+refresh status the site reports (up to date, update delayed, last verified
+update). If the site cannot be reached, kx
 uses the saved copy and says so; `--offline` (or `KX_OFFLINE=1`) never touches
 the network. `kx cache info` shows what is saved and how old it is.
 

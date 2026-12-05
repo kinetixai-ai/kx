@@ -381,3 +381,99 @@ def test_help_lists_the_new_command_groups():
     out = run("--help").stdout
     for cmd in ("radar", "explain", "venues", "authors", "primers", "atlas", "lab", "cache", "diagnostics", "open"):
         assert cmd in out
+
+
+# ── live research data (/api/research/*) ─────────────────────────────────
+
+def refresh_block(feed, status="up_to_date", fetched=None):
+    return {"feed": feed, "status": status, "data_fetched_at": fetched, "origin": "snapshot",
+            "last_success_at": fetched, "last_attempt_at": fetched, "last_outcome": "ok", "refreshing": False,
+            "next_check_after": iso(NOW + timedelta(hours=5)), "every_hours": 6, "delayed_after_hours": 12,
+            "provenance": [{"name": "Hugging Face Daily Papers", "url": "https://huggingface.co/papers"}],
+            "coordinator": "ok"}
+
+
+LIVE_AT = iso(NOW - timedelta(minutes=40))
+LIVE_FEED = {"ok": True, "origin": "snapshot", "fetched_at": LIVE_AT, "bundled_fetched_at": PAPERS["as_of"],
+             "provenance": [{"name": "Hugging Face Daily Papers", "url": "https://huggingface.co/papers"},
+                            {"name": "arXiv", "url": "https://export.arxiv.org/api/query"}],
+             "categories": [{"id": "agentic-ai", "label": "Agentic AI"}],
+             "papers": [{"id": "2612.09999", "title": "A newer agent paper", "authors": "C. Author",
+                         "category": "agentic-ai", "upvotes": 77, "published": "2026-12-05"}],
+             "refresh_every_hours": 6, "refresh": refresh_block("papers", fetched=LIVE_AT)}
+LIVE_CONF = {"ok": True, "origin": "snapshot", "fetched_at": LIVE_AT, "dated": 1,
+             "provenance": [{"name": "mlciv ai-deadlines", "url": "https://x", "site": "https://mlciv.com/ai-deadlines/"}],
+             "venues": [{"id": "acl", "deadline_at": iso(NOW + timedelta(days=3)), "deadline": "2026-12-08",
+                         "tz": "AoE", "cfp": "https://acl.example/new-cfp", "where": "Vienna", "title": "ACL 2027"}],
+             "refresh": refresh_block("conferences", fetched=LIVE_AT)}
+
+
+def live_site(feed=LIVE_FEED, conf=LIVE_CONF, status=None):
+    def extra(req):
+        path = req.url.path
+        if path == "/api/research/feed":
+            return httpx.Response(200, json=feed) if feed else httpx.Response(404)
+        if path == "/api/research/conferences":
+            return httpx.Response(200, json=conf) if conf else httpx.Response(404)
+        if path == "/api/research/status":
+            return httpx.Response(200, json=status) if status else httpx.Response(404)
+        return None
+    return site(extra)
+
+
+def test_radar_uses_the_newer_verified_snapshot_and_the_site_status(mock_http):
+    mock_http(live_site())
+    res = run("radar")
+    assert res.exit_code == 0 and "A newer agent paper" in res.stdout and "Agents that plan" not in res.stdout
+    assert "up to date" in res.stderr and "Hugging Face Daily Papers" in res.stderr
+    out = json.loads(run("radar", "--json").stdout)
+    assert out["as_of"] == LIVE_AT and out["refresh"]["status"] == "up_to_date" and out["refresh_hours"] == 6
+    assert out["data"][0]["arxiv_url"] == "https://arxiv.org/abs/2612.09999"
+
+
+def test_an_older_snapshot_never_replaces_the_build_copy(mock_http):
+    old = dict(LIVE_FEED, fetched_at=iso(NOW - timedelta(days=3)), origin="bundled")
+    mock_http(live_site(feed=old))
+    out = json.loads(run("radar", "--json").stdout)
+    assert out["as_of"] == PAPERS["as_of"] and len(out["data"]) == 2 and out["refresh"]["status"] == "up_to_date"
+
+
+def test_a_delayed_update_is_reported_as_the_site_says(mock_http):
+    delayed = dict(LIVE_FEED, refresh=refresh_block("papers", "update_delayed", LIVE_AT))
+    mock_http(live_site(feed=delayed))
+    res = run("radar")
+    assert res.exit_code == 0 and "update delayed" in res.stderr and "kx status" in res.stderr
+    assert json.loads(run("radar", "--json").stdout)["freshness"]["stale"] is True
+
+
+def test_sites_without_the_research_api_keep_the_build_copy(mock_http):
+    seen = mock_http(live_site(feed=None, conf=None))
+    assert run("radar").exit_code == 0
+    n = sum(1 for r in seen if r.url.path == "/api/research/feed")
+    assert run("radar").exit_code == 0
+    assert sum(1 for r in seen if r.url.path == "/api/research/feed") == n == 1  # the 404 is remembered
+
+
+def test_deadlines_follow_the_newer_snapshot(mock_http):
+    mock_http(live_site())
+    out = json.loads(run("venues", "deadlines", "--json").stdout)
+    acl = next(v for v in out["data"] if v["acronym"] == "ACL")
+    assert acl["next"]["cfp_url"] == "https://acl.example/new-cfp" and acl["days_left"] in (2, 3)
+    assert acl["next"]["source"] == "mlciv ai-deadlines" and out["as_of"] == LIVE_AT
+
+
+def test_kx_status_shows_what_the_site_reports(mock_http):
+    status = {"ok": True, "papers": refresh_block("papers", fetched=LIVE_AT),
+              "conferences": refresh_block("conferences", "source_temporarily_unavailable", LIVE_AT),
+              "live_search": {"arxiv": "on", "depends_on_cached_feed": False}}
+    mock_http(live_site(status=status))
+    res = run("status")
+    assert res.exit_code == 0 and "up to date" in res.stdout and "source temporarily unavailable" in res.stdout
+    out = json.loads(run("status", "--json").stdout)
+    assert [f["status"] for f in out["feeds"]] == ["up_to_date", "source_temporarily_unavailable"]
+
+
+def test_kx_status_on_an_older_site_is_not_found(mock_http):
+    mock_http(live_site(status=None))
+    res = run("status")
+    assert res.exit_code == exitcodes.NOT_FOUND and "current kinetixai.ai" in res.stderr

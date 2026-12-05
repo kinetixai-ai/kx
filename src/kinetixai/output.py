@@ -271,12 +271,21 @@ def asof(res: dict) -> None:
     else:
         age_txt = "" if age is None else (f", {age:.0f} h old" if age >= 1 else ", under an hour old")
         line = f"as of {_when(when)}{age_txt}"
+        st = (res.get("refresh") or {}).get("status")
+        if st:
+            from .feeds import STATUS_LABELS
+            line += f"  ·  {STATUS_LABELS.get(st, st)}"
     if names:
         line += f"  ·  source: {names}"
     if res.get("page"):
         line += f"  ·  {res['page']}"
     err.print(f"[dim]{escape(line)}[/dim]", soft_wrap=True)
-    if f.get("stale"):
+    st = (res.get("refresh") or {}).get("status")
+    if st in ("update_delayed", "source_temporarily_unavailable"):
+        from .feeds import STATUS_LABELS
+        warn(f"kinetixai.ai reports: {STATUS_LABELS[st]}. This is the last verified update; "
+             "kx status shows the details.")
+    elif f.get("stale") and age is not None:
         warn(f"this data is older than usual ({age:.0f} h). The site refreshes it every "
              f"{res.get('refresh_hours')} h; try again later or run with --refresh.")
     if res.get("note"):
@@ -506,3 +515,21 @@ def lab_detail(d: dict, endpoint: str) -> None:
     key = d.get("key") or ""
     err.print(f"[dim]Full 3D lab: {escape(endpoint)}/workspace/paper/?key={escape(key)}  ·  grounded on the abstract"
               + (f", built {escape(_when(d.get('generatedAt')))}" if d.get("generatedAt") else "") + "[/dim]", soft_wrap=True)
+
+
+def research_status(res: dict) -> None:
+    for r in res["feeds"]:
+        style = "green" if r.get("status") == "up_to_date" else "yellow"
+        label = r["label"] + (" (refreshing now)" if r.get("refreshing") else "")
+        console.print(f"[bold]{escape(r['name'])}[/bold]  [{style}]{escape(label)}[/{style}]")
+        console.print(f"  data from     {(_when(r['data_fetched_at']) if r.get('data_fetched_at') else 'none yet')}")
+        console.print(f"  last success  {(_when(r['last_success_at']) if r.get('last_success_at') else 'none yet')}")
+        console.print(f"  next check    {(_when(r['next_check_after']) if r.get('next_check_after') else 'none yet')}")
+        names = ", ".join(s["name"] for s in r.get("sources") or [] if s.get("name"))
+        if names:
+            console.print(f"  sources       {escape(names)}", soft_wrap=True)
+    every = next((r.get("every_hours") for r in res["feeds"] if r.get("every_hours")), None)
+    line = "reported by kinetixai.ai" + (f"  ·  checked for updates every {every:g} h" if every else "")
+    err.print(f"[dim]{escape(line)}[/dim]", soft_wrap=True)
+    if res.get("offline"):
+        warn("kinetixai.ai could not be reached; this is the status saved on this machine.")

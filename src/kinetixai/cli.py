@@ -806,6 +806,19 @@ def cache_clear(
         output.console.print(f"[green]cleared[/green] {n} files")
 
 
+@app.command("status")
+@handled
+def research_status(
+    offline: bool = OFFLINE, refresh: bool = REFRESH, json_out: bool = JSON,
+) -> None:
+    """How current the Research Radar and conference deadlines are, as kinetixai.ai reports it."""
+    res = services.research_status(offline=_offline(offline), refresh=refresh)
+    if json_out:
+        output.emit_json(res)
+        return
+    output.research_status(res)
+
+
 @app.command()
 def diagnostics(
     offline: bool = typer.Option(False, "--offline", help="Skip the network checks."),

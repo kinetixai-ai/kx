@@ -7,6 +7,10 @@
 - Dated data: every KinetixAI result shows when its data is from and where it
   came from, warns when it is older than usual, and works offline from the
   saved copy (`--offline`, `KX_OFFLINE`, `kx cache info|clear`).
+- Live research data: radar and deadlines use the site's newest verified
+  update (`/api/research/feed`, `/api/research/conferences`) and its refresh
+  status; `kx status` shows that status. Older sites keep working from the
+  build copy.
 - Researchers come from OpenAlex, including lookup by ORCID iD. Paper metadata
   falls back to OpenAlex and Crossref. Search uses arXiv and OpenAlex by
   default; Semantic Scholar is opt-in with `--source semantic`.

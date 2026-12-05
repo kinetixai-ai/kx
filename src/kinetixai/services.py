@@ -137,6 +137,8 @@ def _env(feed: dict, rows: list, **extra) -> dict:
         "offline": meta.get("offline", False), "note": meta.get("note"),
         "feed_url": meta.get("url"), "page": feed.get("page"),
     }
+    if feed.get("refresh"):
+        out["refresh"] = feed["refresh"]
     out.update(extra)
     out["count"] = len(rows)
     out["data"] = rows
@@ -155,7 +157,7 @@ def _hit(words: list[str], *fields) -> bool:
 def trending(area: str | None = None, query: str | None = None, limit: int = 20, *,
              offline: bool = False, refresh: bool = False) -> dict:
     from . import feeds
-    feed = feeds.get("papers", offline=offline, refresh=refresh)
+    feed = feeds.with_live(feeds.get("papers", offline=offline, refresh=refresh), offline=offline, refresh=refresh)
     areas = feed.get("areas") or []
     if area:
         ids = {a["id"] for a in areas}
@@ -169,7 +171,7 @@ def trending(area: str | None = None, query: str | None = None, limit: int = 20,
 
 def radar_areas(*, offline: bool = False, refresh: bool = False) -> dict:
     from . import feeds
-    feed = feeds.get("papers", offline=offline, refresh=refresh)
+    feed = feeds.with_live(feeds.get("papers", offline=offline, refresh=refresh), offline=offline, refresh=refresh)
     return _env(feed, feed.get("areas") or [])
 
 
@@ -196,7 +198,7 @@ def venues(query: str | None = None, tag: str | None = None, rank: str | None = 
     from datetime import datetime, timezone
     from . import feeds
     now = now or datetime.now(timezone.utc)
-    feed = feeds.get("venues", offline=offline, refresh=refresh)
+    feed = feeds.with_live(feeds.get("venues", offline=offline, refresh=refresh), offline=offline, refresh=refresh)
     words = _words(query)
     rows = []
     for v in feed["data"]:
@@ -224,7 +226,7 @@ def venue(ident: str, now=None, *, offline: bool = False, refresh: bool = False)
     from datetime import datetime, timezone
     from . import feeds
     now = now or datetime.now(timezone.utc)
-    feed = feeds.get("venues", offline=offline, refresh=refresh)
+    feed = feeds.with_live(feeds.get("venues", offline=offline, refresh=refresh), offline=offline, refresh=refresh)
     key = (ident or "").strip().lower()
     hits = [v for v in feed["data"] if key in ((v.get("id") or "").lower(), (v.get("acronym") or "").lower())]
     return _env(feed, [_deadline(v, now) for v in hits], now=now.isoformat(timespec="minutes"))
@@ -287,3 +289,25 @@ def researcher_works(ident: str, limit: int = 10, client: httpx.Client | None = 
     return {"query": ident, "researcher": person.to_dict() if person else ({"openalex_id": oid} if oid else None),
             "works": [w.to_dict() for w in works], "source": "OpenAlex", "source_url": "https://openalex.org",
             "fetched_at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "warnings": []}
+
+
+def research_status(*, offline: bool = False, refresh: bool = False) -> dict:
+    """The site's own refresh status for the Research Radar and the conference
+    deadlines (GET /api/research/status): never computed or guessed by kx."""
+    from . import feeds
+    data = feeds.research("status", offline=offline, refresh=refresh, required=True)
+    rows = []
+    for name, key in (("Research Radar", "papers"), ("Conference deadlines", "conferences")):
+        b = data.get(key) if isinstance(data.get(key), dict) else {}
+        rows.append({"feed": key, "name": name, "status": b.get("status"),
+                     "label": feeds.STATUS_LABELS.get(b.get("status") or "", b.get("status") or "unknown"),
+                     "data_fetched_at": b.get("data_fetched_at"), "last_success_at": b.get("last_success_at"),
+                     "last_attempt_at": b.get("last_attempt_at"), "last_outcome": b.get("last_outcome"),
+                     "refreshing": bool(b.get("refreshing")), "next_check_after": b.get("next_check_after"),
+                     "every_hours": b.get("every_hours"), "delayed_after_hours": b.get("delayed_after_hours"),
+                     "sources": [{"name": s.get("name"), "url": s.get("site") or s.get("url")}
+                                 for s in b.get("provenance") or [] if isinstance(s, dict)]})
+    meta = data.get("_kx") or {}
+    return {"schema": "kx/v1", "kind": "research-status", "url": meta.get("url"),
+            "cached": meta.get("cached", False), "offline": meta.get("offline", False), "feeds": rows,
+            "live_search": data.get("live_search")}
