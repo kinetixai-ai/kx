@@ -1,6 +1,29 @@
 # Changelog
 
-## 0.2.2 (unreleased, not on PyPI yet)
+## 0.3.0
+- KinetixAI commands: `kx radar` (Research Radar), `kx explain`, `kx venues
+  deadlines|list|show`, `kx authors find|works`, `kx primers`, `kx atlas`,
+  `kx lab` (My Paper Lab), `kx open`.
+- Dated data: every KinetixAI result shows when its data is from and where it
+  came from, warns when it is older than usual, and works offline from the
+  saved copy (`--offline`, `KX_OFFLINE`, `kx cache info|clear`).
+- Researchers come from OpenAlex, including lookup by ORCID iD. Paper metadata
+  falls back to OpenAlex and Crossref. Search uses arXiv and OpenAlex by
+  default; Semantic Scholar is opt-in with `--source semantic`.
+- Stable exit codes: 3 sign-in, 4 plan or rate limit, 5 network, 6 not found.
+  Scripts that checked for exit code 1 on these errors need updating.
+- `kx diagnostics`, a daily new-version notice (off in CI, or with
+  `kx config set update_check off`), and `kx login` fails fast when it cannot
+  prompt.
+- MCP: `trending_papers`, `explain_paper`, `conference_deadlines`,
+  `venue_details`, `find_researcher`, `list_primers`, `list_atlas`. The six that
+  read kinetixai.ai fail closed (isError) when the settings file or endpoint is
+  refused, like every other kx call to KinetixAI; `library_search` and `rag_ask`
+  stay off unless turned on with `--library-search` / `--private-rag`.
+- Includes every change prepared for 0.2.2 below. 0.2.2 was never published to PyPI;
+  0.3.0 is the first release that carries it.
+
+## 0.2.2 (never published; released as part of 0.3.0)
 - **Behaviour change:** `kx library add` now exits 1 when any reference fails,
   not only when all of them do, so a script can trust the exit code. With
   `--json` it prints exactly one JSON object, now with `"ok"`, listing what was

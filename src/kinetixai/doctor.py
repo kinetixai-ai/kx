@@ -24,9 +24,10 @@ PROBE_MAX_BYTES = 1024 * 1024
 PROBE_DEADLINE = 20.0
 PROBES = [
     ("KinetixAI", None),
+    ("KinetixAI data", "/data/v1/index.json"),
     ("arXiv", "https://export.arxiv.org/api/query?id_list=1706.03762&max_results=1"),
-    ("Semantic Scholar", "https://api.semanticscholar.org/graph/v1/paper/arXiv:1706.03762?fields=title"),
     ("OpenAlex", "https://api.openalex.org/works?per-page=1"),
+    ("Crossref", "https://api.crossref.org/works?rows=1"),
     ("Hugging Face", "https://huggingface.co/api/models?limit=1"),
     ("GitHub", "https://api.github.com/rate_limit"),
 ]
@@ -114,14 +115,18 @@ def run(offline: bool = False) -> dict:
         with net.client(timeout=t, **caps) as c, net.client(timeout=t, direct=is_loopback(endpoint), **caps) as ep_client:
             refused = config.endpoint_refusal() or (config.refusal() and not os.environ.get("KINETIXAI_ENDPOINT"))
             for name, probe in PROBES:
-                if not probe and refused:
+                own = not probe or probe.startswith("/")  # a check against the KinetixAI endpoint itself
+                if own and refused:
                     # Same rule as ask/login: never probe the public default in place of a refused setting.
                     checks["network"].append({"name": name, "url": None, "ok": False, "status": None,
                                               "error": "skipped: the configured endpoint or settings file was "
                                                        "refused (see the warning); nothing was sent"})
                     continue
+                url = probe or f"{endpoint}/api/auth/me"
+                if url.startswith("/"):
+                    url = endpoint + url
                 # the KinetixAI endpoint probe never goes through a proxy when the endpoint is loopback
-                checks["network"].append(_probe(name, probe or f"{endpoint}/api/auth/me", c if probe else ep_client))
+                checks["network"].append(_probe(name, url, ep_client if own else c))
     checks["advice"] = advice(checks)
     checks["failed"] = failed(checks)
     checks["ok"] = not checks["failed"]
@@ -173,3 +178,19 @@ def advice(ch: dict) -> list[str]:
     if os.name == "nt" and (ch["encoding"]["stdout"] or "").lower() not in ("utf-8", "utf8"):
         out.append("For best output on Windows use Windows Terminal, or set PYTHONUTF8=1.")
     return out
+
+
+def install_method() -> str:
+    """How this kx was installed: pipx, homebrew, a standalone binary, a venv, or pip."""
+    exe = sys.executable.replace("\\", "/").lower()
+    if getattr(sys, "frozen", False):
+        return "standalone binary"
+    if "/pipx/" in exe:
+        return "pipx"
+    if "/cellar/" in exe or "/homebrew/" in exe or "linuxbrew" in exe:
+        return "homebrew"
+    if "/.kinetixai/" in exe:
+        return "kinetixai.ai installer"
+    if sys.prefix != getattr(sys, "base_prefix", sys.prefix):
+        return "virtual environment"
+    return "pip"

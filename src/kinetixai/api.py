@@ -9,9 +9,13 @@ from . import net
 
 
 class ApiError(Exception):
-    def __init__(self, message: str, status: int | None = None):
+    def __init__(self, message: str, status: int | None = None, code: str | None = None,
+                 retry_after: int | None = None, upgrade_url: str | None = None):
         super().__init__(message)
         self.status = status
+        self.code = code
+        self.retry_after = retry_after
+        self.upgrade_url = upgrade_url
 
 
 def _loopback(url: str) -> bool:
@@ -55,6 +59,7 @@ class KinetixApi:
         return {"Authorization": f"Bearer {self.token}"} if self.token else {}
 
     def _call(self, method: str, path: str, **kwargs) -> dict:
+        retry = kwargs.pop("retry", 0)
         try:
             # Never follow a redirect: the request carries the token and maybe the question.
             r = self.client.request(method, f"{self.endpoint}{path}", headers=self._headers(),
@@ -69,6 +74,10 @@ class KinetixApi:
                            "kx stopped waiting.")
         except httpx.TimeoutException:
             raise ApiError(f"{self.shown} timed out. Try again in a moment.")
+        except httpx.TransportError as exc:
+            if retry:  # only idempotent calls pass retry; a POST is never re-sent
+                return self._call(method, path, retry=retry - 1, **kwargs)
+            raise ApiError(f"could not reach {self.shown} ({exc.__class__.__name__}).")
         except (httpx.InvalidURL, httpx.UnsupportedProtocol, ValueError):
             raise ApiError(f"{self.shown!r} is not a valid endpoint. Fix it with `kx config set endpoint https://kinetixai.ai`.")
         except httpx.HTTPError as exc:
@@ -91,12 +100,20 @@ class KinetixApi:
                            "not a JSON object). Check the endpoint with `kx config get endpoint`.", r.status_code)
         if data is None:
             data = {}
+        code = data.get("code") if isinstance(data, dict) else None
+        # Only a site-relative path from the API becomes a link; never an absolute URL it sends.
+        up = data.get("upgradeUrl") if isinstance(data, dict) else None
+        upgrade = (self.endpoint + up) if isinstance(up, str) and up.startswith("/") and not up.startswith("//") else None
         if r.status_code == 401:
-            raise ApiError(_err(data) or "not signed in. Run `kx login`.", 401)
+            raise ApiError(_err(data) or "not signed in. Run `kx login`.", 401, code)
         if r.status_code == 429:
-            raise ApiError("rate limited by KinetixAI. Wait a minute and try again.", 429)
+            wait = r.headers.get("retry-after")
+            secs = int(wait) if wait and wait.isdigit() else None
+            msg = _err(data) or "rate limited by KinetixAI. Wait a minute and try again."
+            raise ApiError(msg, 429, code, retry_after=secs, upgrade_url=upgrade)
         if r.status_code >= 400:
-            raise ApiError(_err(data) or f"API returned {r.status_code}", r.status_code)
+            raise ApiError(_err(data) or f"API returned {r.status_code}", r.status_code, code,
+                           upgrade_url=upgrade)
         if isinstance(data, dict) and data.get("ok") is False and data.get("error"):
             raise ApiError(data["error"], r.status_code)
         return data if isinstance(data, dict) else {"data": data}
@@ -127,3 +144,27 @@ class KinetixApi:
         if not confirmed:
             raise ApiError(f"{self.shown} did not confirm that the token was revoked; it may still be valid.")
         return data
+
+    # ── Paper Explainer (public) ─────────────────────────────────────────
+
+    def explain(self, arxiv_id: str) -> dict:
+        """GET /api/paper/explain?arxiv=ID -> a plain-language brief, grounded on the abstract.
+        A brief someone already opened is free; a new one counts toward a small hourly limit."""
+        return self._call("GET", "/api/paper/explain", params={"arxiv": arxiv_id},
+                          timeout=httpx.Timeout(90.0, connect=10.0), retry=1)
+
+    # ── My Paper Lab (workspace; paid plans) ─────────────────────────────
+
+    def lab_list(self) -> dict:
+        return self._call("GET", "/api/workspace/papers", retry=1)
+
+    def lab_get(self, key: str) -> dict:
+        return self._call("GET", "/api/workspace/papers", params={"key": key}, retry=1)
+
+    def lab_add(self, link: str) -> dict:
+        """Builds the lab if nobody has yet: can take up to two minutes."""
+        return self._call("POST", "/api/workspace/papers", json={"link": link},
+                          timeout=httpx.Timeout(180.0, connect=10.0))
+
+    def lab_remove(self, key: str) -> dict:
+        return self._call("DELETE", "/api/workspace/papers", params={"key": key})

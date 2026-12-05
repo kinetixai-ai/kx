@@ -7,7 +7,7 @@ import httpx
 
 from . import net
 from .models import Paper
-from .sources import arxiv, openalex, semantic_scholar
+from .sources import arxiv, crossref, openalex
 
 _NEW = r"\d{4}\.\d{4,5}(?:v\d+)?"
 _OLD = r"[a-z][a-z\-]*(?:\.[A-Z]{2})?/\d{7}(?:v\d+)?"
@@ -40,8 +40,8 @@ def doi(text: str) -> str | None:
 
 
 def resolve(ident: str, client: httpx.Client) -> Paper | None:
-    """Fetch one paper's metadata. arXiv ids go to arXiv (Semantic Scholar as a
-    fallback); DOIs go to Semantic Scholar, then OpenAlex."""
+    """Fetch one paper's metadata. arXiv ids go to arXiv, then OpenAlex (via the
+    arXiv DOI); DOIs go to OpenAlex, then Crossref."""
     aid = arxiv_id(ident)
     if aid:
         try:
@@ -52,21 +52,15 @@ def resolve(ident: str, client: httpx.Client) -> Paper | None:
                 return papers[0]
         except (net.SourceError, ValueError):
             pass
-        data = net.get_json(client, f"https://api.semanticscholar.org/graph/v1/paper/arXiv:{base_id(aid)}",
-                            source="Semantic Scholar", allow_404=True,
-                            params={"fields": semantic_scholar.FIELDS})
-        return semantic_scholar._paper(data) if data else None
+        return openalex.by_arxiv(base_id(aid), client)
 
     d = doi(ident)
     if d:
         try:
-            data = net.get_json(client, f"https://api.semanticscholar.org/graph/v1/paper/DOI:{d}",
-                                source="Semantic Scholar", allow_404=True,
-                                params={"fields": semantic_scholar.FIELDS})
+            data = net.get_json(client, f"https://api.openalex.org/works/doi:{d}", source="OpenAlex", allow_404=True)
             if data:
-                return semantic_scholar._paper(data)
+                return openalex._paper(data)
         except net.SourceError:
             pass
-        data = net.get_json(client, f"https://api.openalex.org/works/doi:{d}", source="OpenAlex", allow_404=True)
-        return openalex._paper(data) if data else None
+        return crossref.by_doi(d, client)
     return None

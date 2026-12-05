@@ -34,6 +34,7 @@ DEFAULTS: dict = {
     # Agent (MCP --private-rag) requests send document text to Ollama only when
     # it is on this machine, unless the user sets this to true.
     "allow_remote_ollama": False,
+    "update_check": "on",
 }
 MAX_CONFIG_BYTES = 1024 * 1024
 INT_KEYS = {"limit"}
@@ -267,6 +268,8 @@ def validate(key: str, value):
                          "characters, no '@').")
     if key == "token_store" and value not in TOKEN_STORES:
         raise ValueError("token_store must be auto or file.")
+    if key == "update_check" and value not in ("on", "off"):
+        raise ValueError("update_check must be on or off.")
     return value
 
 
