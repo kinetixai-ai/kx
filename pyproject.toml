@@ -4,14 +4,14 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "kinetixai"
-version = "0.2.1"
-description = "kx: papers to code, models and datasets, a local paper library, private RAG over your PDFs, and an MCP server for open-source agents."
+version = "0.3.0"
+description = "kx: the KinetixAI command line. Trending AI research, paper explainers, conference deadlines, researchers, papers to code, models and datasets, a local library, private RAG and an MCP server."
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
-authors = [{ name = "Rohit S Patel" }]
+authors = [{ name = "Narmadya Innovations" }]
 maintainers = [{ name = "Narmadya Innovations" }]
-keywords = ["kinetixai", "research", "arxiv", "semantic-scholar", "openalex", "huggingface", "rag", "mcp", "ollama", "cli"]
+keywords = ["kinetixai", "research", "arxiv", "openalex", "orcid", "conferences", "huggingface", "rag", "mcp", "ollama", "cli"]
 classifiers = [
   "Environment :: Console",
   "Intended Audience :: Science/Research",

@@ -2,10 +2,13 @@
 
 [![PyPI](https://img.shields.io/pypi/v/kinetixai)](https://pypi.org/project/kinetixai/) [![ci](https://github.com/kinetixai-ai/kx/actions/workflows/ci.yml/badge.svg)](https://github.com/kinetixai-ai/kx/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-From a paper to its **code**, **models** and **datasets**, a **local paper
-library** with BibTeX/APA export, **private Q&A over your own PDFs** (BM25 in
-pure Python, plus Ollama when it is running), and an **MCP server** so
-open-source agents can use all of it. macOS, Linux and Windows, Python 3.10+.
+KinetixAI in your terminal. **Research Radar** (trending papers by area),
+**paper explainer**, **conference deadlines** with countdowns, **researcher
+lookup by name or ORCID iD**, the **Primers** and **Atlas** catalogues and
+**My Paper Lab**, plus paper to **code**, **models** and **datasets**, a **local
+paper library** with BibTeX/APA export, **private Q&A over your own PDFs** and
+an **MCP server** so agents can use all of it. Every answer carries the date of
+its data and its source. macOS, Linux and Windows, Python 3.10+.
 
 ## Install
 
@@ -20,9 +23,7 @@ open-source agents can use all of it. macOS, Linux and Windows, Python 3.10+.
 The installers never use sudo/Administrator, check for Python 3.10+, verify the
 SHA-256 of the wheel they download, keep it in `~/.kinetixai/wheels` (so
 `pipx reinstall` / `pipx upgrade` keep working), and use pipx if present
-(otherwise a venv in `~/.kinetixai`). They never install from PyPI unless you set
-`KX_SOURCE=pypi`: kx is not published there yet, and an unclaimed name must not
-be installed by accident. Options: `KX_EXTRAS` (default `rag,mcp`), `KX_SOURCE=site|pypi|git`,
+(otherwise a venv in `~/.kinetixai`). Options: `KX_EXTRAS` (default `rag,mcp`), `KX_SOURCE=site|pypi|git`,
 `KX_WHEEL=<local wheel>`, `KX_NO_PIPX=1`, and on Windows `KX_NO_MODIFY_PATH=1`.
 
 Extras: `rag` (pypdf, to read PDFs), `mcp` (the agent server), `keyring` (token
@@ -33,7 +34,18 @@ Then run `kx doctor`.
 ## Use
 
 ```bash
-# papers
+# KinetixAI, dated and sourced
+kx radar                             # trending papers; --area agentic-ai, --areas, --open 3
+kx explain 1706.03762                # plain-language brief; --for engineer
+kx venues deadlines --within 60      # next submission deadlines, AoE, with countdowns
+kx venues show neurips
+kx authors find 0000-0002-1825-0097  # by ORCID iD or name, via OpenAlex
+kx authors works "Tri Dao"
+kx primers list && kx atlas list --track foundations
+kx lab list                          # My Paper Lab (needs kx login)
+kx open venues                       # the matching kinetixai.ai page
+
+# papers (arXiv + OpenAlex; add --source semantic to include Semantic Scholar)
 kx search "speculative decoding" -n 5
 kx get 1706.03762                    # metadata + abstract; --pdf to download, --bibtex
 kx cite 1706.03762 --format apa
@@ -59,7 +71,7 @@ kx rag ask "How does FlashAttention reduce HBM traffic?"
 kx mcp --config goose                # also: claude-desktop, cline, continue, openhands, open-webui, cursor
 kx mcp                               # run the server
 
-# account (optional; only kx ask uses it)
+# account (for kx ask and kx lab)
 kx login                             # paste a token from https://kinetixai.ai/account/tokens/
 kx whoami
 kx ask "What is RLVR?"
@@ -67,8 +79,15 @@ kx logout                            # revokes the token and forgets it
 ```
 
 Every command takes `--json`, placed after the command (`kx search "rope" --json`,
-not `kx --json search`): ASCII-safe JSON on stdout, errors on stderr, exit code 1
-on failure, 2 on bad usage.
+not `kx --json search`): ASCII-safe JSON on stdout, errors on stderr.
+
+KinetixAI data comes from versioned feeds on kinetixai.ai, kept on your machine
+for 10 minutes and revalidated after that. If the site cannot be reached, kx
+uses the saved copy and says so; `--offline` (or `KX_OFFLINE=1`) never touches
+the network. `kx cache info` shows what is saved and how old it is.
+
+Exit codes: `0` ok, `1` error, `2` bad usage, `3` sign-in needed, `4` plan or
+rate limit, `5` network or service unavailable, `6` not found.
 
 ## Local RAG and privacy
 
@@ -84,8 +103,10 @@ says so on every answer.
 
 ## MCP tools
 
-`search_papers`, `get_paper`, `find_code`, `find_models`, `find_datasets`,
-`library_search`, `rag_ask`. Works with MCP SDK 1.x and 2.x. For Open WebUI,
+`trending_papers`, `explain_paper`, `conference_deadlines`, `venue_details`,
+`find_researcher`, `list_primers`, `list_atlas`, `search_papers`, `get_paper`,
+`find_code`, `find_models`, `find_datasets`, `library_search`, `rag_ask`.
+Results include their `as_of` date and sources. Works with MCP SDK 1.x and 2.x. For Open WebUI,
 expose it through mcpo: `uvx mcpo --port 8000 -- kx mcp`.
 
 ## Configure
@@ -96,11 +117,14 @@ kx config set endpoint https://kinetixai.ai
 kx config set ollama_model llama3.1
 kx config set embed_model nomic-embed-text
 kx config set token_store file       # skip the OS keyring
+kx config set update_check off       # no daily new-version notice
 ```
 
 Environment: `KINETIXAI_ENDPOINT`, `KX_TOKEN` (CI), `OLLAMA_HOST`,
 `GITHUB_TOKEN` / `HF_TOKEN` (optional, higher rate limits, never stored),
-`KX_CONFIG_DIR` / `KX_DATA_DIR` (override the platformdirs locations).
+`KX_CONFIG_DIR` / `KX_DATA_DIR` (override the platformdirs locations),
+`KX_OFFLINE`, `KX_NON_INTERACTIVE`, `KX_NO_UPDATE_CHECK`, `OPENALEX_API_KEY`.
+`kx diagnostics` prints a bug-report block (never the token).
 
 ## Token handling
 
@@ -110,7 +134,7 @@ a SHA-256 hash. kx stores the token per endpoint in the OS keyring when the
 config dir, created owner-only (0600) on macOS/Linux. kx never prints it,
 refuses to send it over plain http except to localhost, and only sends it to
 the configured KinetixAI endpoint. A token can call `/api/auth/me`, `/api/ask`,
-`/api/rag/*` and `/api/research/*`; it cannot manage tokens, payments or the
+`/api/rag/*`, `/api/research/*` and My Paper Lab; it cannot manage tokens, payments or the
 account.
 
 ## Develop

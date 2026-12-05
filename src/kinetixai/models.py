@@ -111,13 +111,24 @@ class Researcher:
     url: str | None = None
     works: list[str] = field(default_factory=list)
     source: str = ""
+    openalex_id: str | None = None
+    works_count: int | None = None
+    cited_by_count: int | None = None
+    h_index: int | None = None
+    topics: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         return {
             "name": self.name,
             "orcid": self.orcid,
+            "orcid_url": f"https://orcid.org/{self.orcid}" if self.orcid else None,
             "affiliation": self.affiliation,
             "url": self.url,
             "works": self.works,
             "source": self.source,
+            "openalex_id": self.openalex_id,
+            "works_count": self.works_count,
+            "cited_by_count": self.cited_by_count,
+            "h_index": self.h_index,
+            "topics": self.topics,
         }

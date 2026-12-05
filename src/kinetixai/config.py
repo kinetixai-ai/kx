@@ -28,6 +28,7 @@ DEFAULTS: dict = {
     "ollama_url": "http://localhost:11434",
     "ollama_model": "llama3.1",
     "embed_model": "nomic-embed-text",
+    "update_check": "on",
 }
 INT_KEYS = {"limit"}
 URL_KEYS = {"endpoint", "ollama_url"}
@@ -73,6 +74,8 @@ def validate(key: str, value):
         return value.rstrip("/")
     if key == "token_store" and value not in TOKEN_STORES:
         raise ValueError("token_store must be auto or file.")
+    if key == "update_check" and value not in ("on", "off"):
+        raise ValueError("update_check must be on or off.")
     return value
 
 
