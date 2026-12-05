@@ -6,7 +6,8 @@ import httpx
 from ..models import Paper
 
 API = "https://api.semanticscholar.org/graph/v1/paper/search"
-FIELDS = "title,year,authors,venue,externalIds,url,citationCount,openAccessPdf,abstract"
+# Opt-in source (`kx search --source semantic`). Abstracts are not requested.
+FIELDS = "title,year,authors,venue,externalIds,url,citationCount,openAccessPdf"
 
 
 def search(query: str, limit: int, client: httpx.Client) -> list[Paper]:

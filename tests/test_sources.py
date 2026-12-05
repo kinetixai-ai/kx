@@ -1,6 +1,5 @@
 import httpx
 
-from kinetixai.models import Paper
 from kinetixai.sources import aggregate, arxiv, openalex, semantic_scholar
 
 ATOM = """<?xml version="1.0" encoding="UTF-8"?>
@@ -78,9 +77,23 @@ def _mock_client() -> httpx.Client:
     return httpx.Client(transport=httpx.MockTransport(handler))
 
 
+def test_default_search_never_calls_semantic_scholar():
+    seen = []
+
+    def handler(request):
+        seen.append(request.url.host)
+        if "arxiv.org" in request.url.host:
+            return httpx.Response(200, text=ATOM)
+        return httpx.Response(200, json={"results": []})
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        aggregate.search("flash attention", 5, client)
+    assert seen and not any("semanticscholar" in h for h in seen)
+    assert aggregate.DEFAULT_SOURCES == ["arxiv", "openalex"]
+
+
 def test_aggregate_dedup_and_warnings():
     with _mock_client() as client:
-        papers, warnings = aggregate.search("flash attention", 5, client)
+        papers, warnings = aggregate.search("flash attention", 5, client, ["arxiv", "semantic", "openalex"])
     # arXiv entry and the S2 entry share the arxiv id -> merged into one
     assert len(papers) == 1
     assert papers[0].citations == 5000  # enriched from Semantic Scholar

@@ -21,7 +21,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
-        python-version: ["3.10", "3.12"]
+        python-version: ["3.10", "3.11", "3.12", "3.13"]
     defaults:
       run:
         shell: bash
@@ -54,6 +54,10 @@ jobs:
           kx rag ask "what does LoRA freeze?" --no-llm --json > rag.json
           python -c "import json; d = json.load(open('rag.json')); assert d['passages'][0]['key'] == 'arxiv:2106.09685', d; assert d['local']"
           kx rag ask "tiling between HBM and SRAM" --no-llm
+          kx diagnostics --offline --json > diag.json
+          python -c "import json; d = json.load(open('diag.json')); assert d['kx'] and not d['signed_in'], d"
+          kx cache info --json
+          kx open nowhere && exit 1 || test $? -eq 2
           kx mcp --config goose
           kx mcp --config claude-desktop --json
           python packaging/mcp_smoke.py kx mcp

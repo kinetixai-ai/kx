@@ -14,13 +14,13 @@ from typing import List, Optional
 import httpx
 import typer
 
-from . import __version__, auth, cite as cite_mod, config, doctor as doctor_mod, library, net, output, services
+from . import __version__, auth, cite as cite_mod, config, doctor as doctor_mod, exitcodes, feeds, library, net, output, services, updates
 from .api import ApiError, KinetixApi
 from .models import Paper
 from .rag import index as rag_index
 from .rag.text import MissingExtra
-from .resolve import arxiv_id, doi, resolve
-from .sources import aggregate, orcid
+from .resolve import arxiv_id, base_id, doi, resolve
+from .sources import aggregate
 
 TYPER_SAFE = {"pretty_exceptions_enable": False, "pretty_exceptions_show_locals": False}
 app = typer.Typer(
@@ -28,18 +28,39 @@ app = typer.Typer(
     add_completion=True,
     no_args_is_help=True,
     help=(
-        "KinetixAI command line: papers -> code -> models -> datasets -> your own private Q&A.\n\n"
-        "Every command takes --json for scripting. Docs: https://kinetixai.ai/cli/"
+        "KinetixAI command line: trending research, paper explainers, venues and deadlines, researchers, "
+        "papers -> code -> models -> datasets, your Paper Lab, Primers and Atlas, and private Q&A.\n\n"
+        "Every command takes --json for scripting. Answers from kinetixai.ai say how old they are and "
+        "where they came from. Exit codes: 0 ok, 2 usage, 3 sign-in, 4 plan or quota, 5 network, 6 not found. "
+        "Docs: https://kinetixai.ai/cli/"
     ),
 )
 config_app = typer.Typer(**TYPER_SAFE, no_args_is_help=True, help="View or change settings.")
 library_app = typer.Typer(**TYPER_SAFE, no_args_is_help=True, help="Your local paper library (stored on this machine).")
 rag_app = typer.Typer(**TYPER_SAFE, no_args_is_help=True, help="Private question answering over your library, on this machine.")
+venues_app = typer.Typer(**TYPER_SAFE, no_args_is_help=True,
+                         help="AI conferences: next deadlines with countdowns, and venue details (dated, with sources).")
+authors_app = typer.Typer(**TYPER_SAFE, no_args_is_help=True,
+                          help="Researchers by name or ORCID iD, and their recent work (OpenAlex).")
+primers_app = typer.Typer(**TYPER_SAFE, no_args_is_help=True, help="KinetixAI Primers: the catalogue and previews.")
+atlas_app = typer.Typer(**TYPER_SAFE, no_args_is_help=True, help="KinetixAI Atlas: 50-page subject guides, catalogue and previews.")
+lab_app = typer.Typer(**TYPER_SAFE, no_args_is_help=True,
+                      help="My Paper Lab: turn any paper link into a study lab (paid plans; needs kx login).")
+cache_app = typer.Typer(**TYPER_SAFE, no_args_is_help=True,
+                        help="The saved copies of kinetixai.ai data that keep kx working offline.")
 app.add_typer(config_app, name="config")
 app.add_typer(library_app, name="library")
 app.add_typer(rag_app, name="rag")
+app.add_typer(venues_app, name="venues")
+app.add_typer(authors_app, name="authors")
+app.add_typer(primers_app, name="primers")
+app.add_typer(atlas_app, name="atlas")
+app.add_typer(lab_app, name="lab")
+app.add_typer(cache_app, name="cache")
 
 JSON = typer.Option(False, "--json", help="Machine-readable JSON on stdout.")
+OFFLINE = typer.Option(False, "--offline", help="Use the copy saved on this machine; no network.")
+REFRESH = typer.Option(False, "--refresh", help="Ask kinetixai.ai for the newest copy now.")
 UA = net.UA  # kept for backwards compatibility
 
 
@@ -48,15 +69,55 @@ def _client() -> httpx.Client:
 
 
 def handled(fn):
-    """Turn expected failures into one clear line on stderr and exit code 1."""
+    """Turn expected failures into one clear line on stderr and a stable exit
+    code (see exitcodes.py): never a traceback."""
     @functools.wraps(fn)
     def wrapper(*args, **kwargs):
         try:
             return fn(*args, **kwargs)
-        except (net.SourceError, ApiError, library.LibraryError, rag_index.RagError, MissingExtra) as exc:
+        except ApiError as exc:
             output.error(str(exc))
-            raise typer.Exit(code=1)
+            if exc.retry_after:
+                output.err.print(f"[dim]Try again in about {_human_wait(exc.retry_after)}.[/dim]")
+            if exc.upgrade_url:
+                output.err.print(f"[dim]Plans: {exc.upgrade_url}[/dim]")
+            raise typer.Exit(code=exitcodes.for_status(exc.status))
+        except net.SourceError as exc:
+            output.error(str(exc))
+            raise typer.Exit(code=exitcodes.NOT_FOUND if exc.status == 404 else exitcodes.NETWORK)
+        except ValueError as exc:
+            output.error(str(exc))
+            raise typer.Exit(code=exitcodes.USAGE)
+        except (library.LibraryError, rag_index.RagError, MissingExtra) as exc:
+            output.error(str(exc))
+            raise typer.Exit(code=exitcodes.ERROR)
     return wrapper
+
+
+def _human_wait(secs: int) -> str:
+    if secs >= 3600:
+        return f"{round(secs / 3600)} h"
+    if secs >= 60:
+        return f"{round(secs / 60)} min"
+    return f"{secs} s"
+
+
+def _offline(flag: bool) -> bool:
+    return flag or feeds.env_offline()
+
+
+def _interactive() -> bool:
+    if os.environ.get("KX_NON_INTERACTIVE", "").strip() not in ("", "0") or os.environ.get("CI"):
+        return False
+    try:
+        return sys.stdin.isatty()
+    except (AttributeError, ValueError):
+        return False
+
+
+def _open(url: str) -> None:
+    output.err.print(f"[dim]opening {url}[/dim]")
+    webbrowser.open(url)
 
 
 def _version_cb(value: bool) -> None:
@@ -101,11 +162,12 @@ def doctor(
 def search(
     query: str = typer.Argument(..., metavar="QUERY", help="What to search for."),
     limit: int = typer.Option(None, "--limit", "-n", min=1, max=100, help="Max results per source."),
-    source: str = typer.Option("all", "--source", "-s", help="all | arxiv | semantic | openalex"),
+    source: str = typer.Option("all", "--source", "-s",
+                               help="all (arXiv + OpenAlex) | arxiv | openalex | semantic (opt-in)"),
     json_out: bool = JSON,
     open_: bool = typer.Option(False, "--open", help="Open the top result in a browser."),
 ) -> None:
-    """Search papers across arXiv, Semantic Scholar and OpenAlex."""
+    """Search papers across arXiv and OpenAlex (Semantic Scholar only with --source semantic)."""
     if source != "all" and source not in aggregate.SOURCES:
         output.error(f"--source must be one of: all, {', '.join(aggregate.SOURCES)}")
         raise typer.Exit(code=2)
@@ -123,25 +185,14 @@ def search(
 
 
 @app.command()
+@handled
 def scholar(
-    query: str = typer.Argument(..., metavar="QUERY", help="Researcher name or ORCID iD."),
+    query: str = typer.Argument(..., metavar="QUERY", help="Researcher name, ORCID iD or OpenAlex id."),
     limit: int = typer.Option(10, "--limit", "-n", min=1, max=100),
     json_out: bool = JSON,
 ) -> None:
-    """Look up a researcher (name or ORCID iD) and their recent work."""
-    if "scholar.google" in query:
-        output.err.print(
-            "[yellow]note:[/yellow] Google Scholar has no public API. "
-            "Search by name or ORCID iD instead."
-        )
-        raise typer.Exit(code=2)
-    with _client() as client:
-        try:
-            people = orcid.lookup(query, limit, client)
-        except httpx.HTTPError as exc:
-            output.error(f"ORCID unavailable ({exc.__class__.__name__})")
-            raise typer.Exit(code=1)
-    output.researchers(people, json_out)
+    """Look up a researcher by name or ORCID iD (same as `kx authors find`)."""
+    authors_find(query, limit, json_out)
 
 
 @app.command()
@@ -297,17 +348,20 @@ def login(
         token = sys.stdin.readline().strip()
     elif os.environ.get("KX_TOKEN"):
         token = os.environ["KX_TOKEN"].strip()
+    elif not _interactive():
+        output.error("no token given and kx cannot prompt here. Use --token-stdin or set KX_TOKEN.")
+        raise typer.Exit(code=exitcodes.USAGE)
     else:
         output.err.print(f"Create a token at {ep}/account/tokens/ and paste it below (input is hidden).")
         token = getpass.getpass("Token: ").strip()
     if not auth.valid(token):
         output.error("that does not look like a KinetixAI token (they start with kx_).")
-        raise typer.Exit(code=1)
+        raise typer.Exit(code=exitcodes.USAGE)
     with _client() as client:
         user = KinetixApi(ep, client, token).me()
     if not user:
         output.error("the token was not accepted (revoked, expired, or for another endpoint).")
-        raise typer.Exit(code=1)
+        raise typer.Exit(code=exitcodes.AUTH)
     where = auth.save(ep, token)
     store = "keyring" if where == "keyring" else "file"
     if json_out:
@@ -362,17 +416,17 @@ def whoami(
             output.emit_json({"endpoint": ep, "user": None})
         else:
             output.error(f"not logged in. Create a token at {ep}/account/tokens/ and run `kx login`.")
-        raise typer.Exit(code=1)
+        raise typer.Exit(code=exitcodes.AUTH)
     with _client() as client:
         user = KinetixApi(ep, client, token).me()
     if json_out:
         output.emit_json({"endpoint": ep, "user": user, "token_source": auth.source(ep)})
         if not user:
-            raise typer.Exit(code=1)
+            raise typer.Exit(code=exitcodes.AUTH)
         return
     if not user:
         output.error("your token is no longer valid (revoked or expired). Run `kx login` again.")
-        raise typer.Exit(code=1)
+        raise typer.Exit(code=exitcodes.AUTH)
     output.console.print(f"[bold]{user.get('email')}[/bold]" + (f"  ({user['name']})" if user.get("name") else ""))
     access = user.get("access") or {}
     plan = access.get("label") or (user.get("plan") or "free").title()
@@ -391,6 +445,417 @@ def ask(
     with _client() as client:
         data = KinetixApi(ep, client, token).ask(question)
     output.answer(data, json_out)
+
+
+# ── Research Radar, explainer, venues, researchers ────────────────────────
+
+@app.command()
+@handled
+def radar(
+    query: Optional[str] = typer.Argument(None, metavar="[WORDS]", help="Only papers whose title, abstract or authors contain these words."),
+    area: Optional[str] = typer.Option(None, "--area", "-a", help="One research area id (see --areas)."),
+    limit: int = typer.Option(20, "--limit", "-n", min=1, max=100),
+    list_areas: bool = typer.Option(False, "--areas", help="List the research areas with paper counts."),
+    open_: Optional[int] = typer.Option(None, "--open", metavar="N", help="Open paper N on arXiv."),
+    offline: bool = OFFLINE,
+    refresh: bool = REFRESH,
+    json_out: bool = JSON,
+) -> None:
+    """Trending AI papers from the KinetixAI Research Radar, sorted into research areas (refreshed every 12 h)."""
+    if list_areas:
+        res = services.radar_areas(offline=_offline(offline), refresh=refresh)
+        if json_out:
+            output.emit_json(_strip(res))
+        else:
+            output.areas(res)
+            output.asof(res)
+        return
+    res = services.trending(area, query, limit, offline=_offline(offline), refresh=refresh)
+    if json_out:
+        output.emit_json(_strip(res, drop=("areas",)))
+    else:
+        output.radar(res)
+        output.asof(res)
+    if open_:
+        if not 1 <= open_ <= len(res["data"]):
+            output.error(f"--open must be between 1 and {len(res['data'])}.")
+            raise typer.Exit(code=exitcodes.USAGE)
+        _open(res["data"][open_ - 1]["arxiv_url"])
+
+
+@app.command("trending", hidden=True)
+@handled
+def trending_alias(
+    query: Optional[str] = typer.Argument(None),
+    area: Optional[str] = typer.Option(None, "--area", "-a"),
+    limit: int = typer.Option(20, "--limit", "-n", min=1, max=100),
+    offline: bool = OFFLINE, refresh: bool = REFRESH, json_out: bool = JSON,
+) -> None:
+    """Same as kx radar."""
+    radar(query, area, limit, False, None, offline, refresh, json_out)
+
+
+@app.command()
+@handled
+def explain(
+    paper: str = typer.Argument(..., metavar="PAPER", help="arXiv id or link."),
+    lens: Optional[str] = typer.Option(None, "--for", help="Show one reader view: student, engineer, researcher, teacher, leader."),
+    open_: bool = typer.Option(False, "--open", help="Also open the full explainer (3D map) in the browser."),
+    json_out: bool = JSON,
+) -> None:
+    """A plain-language brief of any arXiv paper: problem, method, results, limits, open questions and what to try."""
+    aid = arxiv_id(paper)
+    if not aid:
+        output.error("give an arXiv id or link, like 1706.03762 or https://arxiv.org/abs/1706.03762.")
+        raise typer.Exit(code=exitcodes.USAGE)
+    lenses = ("student", "engineer", "researcher", "teacher", "leader")
+    if lens and lens not in lenses:
+        output.error(f"--for must be one of: {', '.join(lenses)}")
+        raise typer.Exit(code=exitcodes.USAGE)
+    ep = _endpoint()
+    with _client() as client:
+        data = KinetixApi(ep, client).explain(base_id(aid))
+    data.pop("ok", None)
+    if lens:
+        b = data.get("brief") or {}
+        b["lenses"] = {lens: (b.get("lenses") or {}).get(lens)}
+    url = f"{ep}/paper/explain/?arxiv={base_id(aid)}"
+    if json_out:
+        output.emit_json({**data, "grounding": "arXiv abstract", "explainer_url": url})
+    else:
+        output.explain(data)
+    if open_:
+        _open(url)
+
+
+@venues_app.command("deadlines")
+@handled
+def venues_deadlines(
+    within: int = typer.Option(90, "--within", "-w", min=0, max=730, help="Only deadlines in the next N days."),
+    tag: Optional[str] = typer.Option(None, "--tag", "-t", help="Topic, e.g. NLP, Vision, Security, Systems."),
+    rank: Optional[str] = typer.Option(None, "--rank", help="CORE rank: A*, A, B."),
+    limit: int = typer.Option(30, "--limit", "-n", min=1, max=200),
+    offline: bool = OFFLINE, refresh: bool = REFRESH, json_out: bool = JSON,
+) -> None:
+    """Upcoming submission deadlines, soonest first, with days left and the source of each date."""
+    res = services.venues(tag=tag, rank=rank, within_days=within, limit=limit,
+                          offline=_offline(offline), refresh=refresh)
+    if json_out:
+        output.emit_json(_strip(res))
+    else:
+        output.venues(res)
+        output.asof(res)
+
+
+@venues_app.command("list")
+@handled
+def venues_list(
+    query: Optional[str] = typer.Argument(None, metavar="[WORDS]", help="Match the name, acronym or topics."),
+    tag: Optional[str] = typer.Option(None, "--tag", "-t"),
+    rank: Optional[str] = typer.Option(None, "--rank"),
+    include_passed: bool = typer.Option(False, "--all", help="Include venues whose last deadline has passed."),
+    limit: int = typer.Option(100, "--limit", "-n", min=1, max=200),
+    offline: bool = OFFLINE, refresh: bool = REFRESH, json_out: bool = JSON,
+) -> None:
+    """Every venue KinetixAI tracks, with its next deadline when one is announced."""
+    res = services.venues(query=query, tag=tag, rank=rank, include_passed=include_passed, limit=limit,
+                          offline=_offline(offline), refresh=refresh)
+    if json_out:
+        output.emit_json(_strip(res))
+    else:
+        output.venues(res)
+        output.asof(res)
+
+
+@venues_app.command("show")
+@handled
+def venues_show(
+    venue: str = typer.Argument(..., metavar="VENUE", help="Acronym or id, e.g. NeurIPS."),
+    open_: bool = typer.Option(False, "--open", help="Open the call for papers."),
+    offline: bool = OFFLINE, refresh: bool = REFRESH, json_out: bool = JSON,
+) -> None:
+    """One venue: deadline (with time zone and source), dates, location, topics and links."""
+    res = services.venue(venue, offline=_offline(offline), refresh=refresh)
+    if not res["data"]:
+        output.error(f"no venue called {venue!r}. Try: kx venues list {venue}")
+        raise typer.Exit(code=exitcodes.NOT_FOUND)
+    if json_out:
+        output.emit_json(_strip(res))
+    else:
+        output.venue_detail(res["data"][0])
+        output.asof(res)
+    if open_:
+        v = res["data"][0]
+        _open((v.get("next") or {}).get("cfp_url") or v.get("url"))
+
+
+@authors_app.command("find")
+@handled
+def authors_find(
+    query: str = typer.Argument(..., metavar="QUERY", help="Name, ORCID iD (0000-0002-...) or OpenAlex id (A...)."),
+    limit: int = typer.Option(10, "--limit", "-n", min=1, max=100),
+    json_out: bool = JSON,
+) -> None:
+    """Find researchers: affiliation, works, citations, h-index and topics, with ORCID iDs where known."""
+    if "scholar.google" in query:
+        output.err.print("[yellow]note:[/yellow] Google Scholar has no public API. Search by name or ORCID iD instead.")
+        raise typer.Exit(code=exitcodes.USAGE)
+    res = services.find_researchers(query, limit)
+    if json_out:
+        output.emit_json(res)
+        return
+    from .models import Researcher
+    output.researchers([Researcher(**{k: v for k, v in r.items() if k != "orcid_url"}) for r in res["researchers"]], False)
+    output.err.print(f"[dim]source: OpenAlex (openalex.org), looked up {output._when(res['fetched_at'])}[/dim]")
+
+
+@authors_app.command("works")
+@handled
+def authors_works(
+    who: str = typer.Argument(..., metavar="WHO", help="OpenAlex id (A...), ORCID iD or a name (first match)."),
+    limit: int = typer.Option(10, "--limit", "-n", min=1, max=100),
+    json_out: bool = JSON,
+) -> None:
+    """A researcher's most recent works."""
+    res = services.researcher_works(who, limit)
+    if not res["researcher"]:
+        output.error(f"no researcher found for {who!r}.")
+        raise typer.Exit(code=exitcodes.NOT_FOUND)
+    if json_out:
+        output.emit_json(res)
+        return
+    output.works(res)
+    output.err.print(f"[dim]source: OpenAlex (openalex.org), looked up {output._when(res['fetched_at'])}[/dim]")
+
+
+# ── Primers and Atlas ─────────────────────────────────────────────────────
+
+def _catalogue_cmds(kind: str, group_app: typer.Typer, group_flag: str, group_help: str) -> None:
+    name = "Primers" if kind == "primers" else "Atlas"
+
+    @group_app.command("list", help=f"The {name} catalogue, filtered by words, {group_flag[2:]} or level.")
+    @handled
+    def _list(
+        query: Optional[str] = typer.Argument(None, metavar="[WORDS]", help="Match title, subtitle or tags."),
+        group: Optional[str] = typer.Option(None, group_flag, help=group_help),
+        level: Optional[str] = typer.Option(None, "--level", help="e.g. Core, Advanced, Research."),
+        limit: int = typer.Option(0, "--limit", "-n", min=0, help="Show at most N (0 = all)."),
+        offline: bool = OFFLINE, refresh: bool = REFRESH, json_out: bool = JSON,
+    ) -> None:
+        res = services.catalogue(kind, query, group, level, offline=_offline(offline), refresh=refresh)
+        if limit:
+            res["data"] = res["data"][:limit]
+            res["count"] = len(res["data"])
+        if json_out:
+            output.emit_json(_strip(res))
+        else:
+            output.catalogue(kind, res)
+            output.asof(res)
+
+    @group_app.command("show", help="Details, pages, price and the link to read it (first 2 pages free).")
+    @handled
+    def _show(
+        slug: str = typer.Argument(..., metavar="SLUG", help=f"From `kx {kind} list`."),
+        open_: bool = typer.Option(False, "--open", help="Open it on kinetixai.ai."),
+        offline: bool = OFFLINE, refresh: bool = REFRESH, json_out: bool = JSON,
+    ) -> None:
+        res = services.catalogue_item(kind, slug, offline=_offline(offline), refresh=refresh)
+        if not res["data"]:
+            output.error(f"no {name} entry called {slug!r}. Try: kx {kind} list")
+            raise typer.Exit(code=exitcodes.NOT_FOUND)
+        if json_out:
+            output.emit_json(_strip(res))
+        else:
+            output.catalogue_detail(kind, res["data"][0])
+        if open_:
+            _open(res["data"][0]["url"])
+
+
+_catalogue_cmds("primers", primers_app, "--category", "Category, e.g. mlops, gpu, rag.")
+_catalogue_cmds("atlas", atlas_app, "--track",
+                "Track id: foundations, vision-language, advanced, gpu-systems, agents-security, research.")
+
+
+# ── My Paper Lab ──────────────────────────────────────────────────────────
+
+def _lab_api(client: httpx.Client) -> tuple[KinetixApi, str]:
+    ep = _endpoint()
+    token = auth.load(ep)
+    if not token:
+        output.error(f"My Paper Lab needs your account. Create a token at {ep}/account/tokens/ and run `kx login`.")
+        raise typer.Exit(code=exitcodes.AUTH)
+    return KinetixApi(ep, client, token), ep
+
+
+@lab_app.command("list")
+@handled
+def lab_list(json_out: bool = JSON) -> None:
+    """Your saved papers, your plan and how many new papers you have left this period."""
+    with _client() as client:
+        api, _ = _lab_api(client)
+        data = api.lab_list()
+    data.pop("ok", None)
+    if json_out:
+        output.emit_json(data)
+    else:
+        output.lab_list(data)
+
+
+@lab_app.command("add")
+@handled
+def lab_add(
+    link: str = typer.Argument(..., metavar="LINK", help="arXiv, OpenReview, DOI or conference paper link."),
+    open_: bool = typer.Option(False, "--open", help="Open the 3D lab in the browser when it is ready."),
+    json_out: bool = JSON,
+) -> None:
+    """Add a paper and build its lab (story, math, gaps, flashcards). Papers already built are instant and free."""
+    with _client() as client:
+        api, ep = _lab_api(client)
+        if not json_out:
+            output.err.print("[dim]Building the lab. A paper nobody has opened yet can take up to two minutes...[/dim]")
+        data = api.lab_add(link)
+    data.pop("ok", None)
+    if json_out:
+        output.emit_json(data)
+    else:
+        output.lab_detail(data, ep)
+    if open_ and data.get("key"):
+        _open(f"{ep}/workspace/paper/?key={data['key']}")
+
+
+@lab_app.command("show")
+@handled
+def lab_show(
+    key: str = typer.Argument(..., metavar="KEY", help="From `kx lab list`, e.g. arxiv:1706.03762."),
+    open_: bool = typer.Option(False, "--open", help="Open the 3D lab in the browser."),
+    json_out: bool = JSON,
+) -> None:
+    """One saved paper's lab."""
+    with _client() as client:
+        api, ep = _lab_api(client)
+        data = api.lab_get(key)
+    data.pop("ok", None)
+    if json_out:
+        output.emit_json(data)
+    else:
+        output.lab_detail(data, ep)
+    if open_:
+        _open(f"{ep}/workspace/paper/?key={key}")
+
+
+@lab_app.command("remove")
+@handled
+def lab_remove(key: str = typer.Argument(..., metavar="KEY"), json_out: bool = JSON) -> None:
+    """Remove a paper from your workspace (does not refund quota)."""
+    with _client() as client:
+        api, _ = _lab_api(client)
+        data = api.lab_remove(key)
+    if json_out:
+        output.emit_json({"removed": data.get("removed", key)})
+    else:
+        output.console.print(f"[green]removed[/green] {key}")
+
+
+# ── Open the site, cache, diagnostics ─────────────────────────────────────
+
+PAGES = {
+    "home": "/", "radar": "/research/", "venues": "/conferences/", "explain": "/paper/explain/",
+    "lab": "/workspace/papers/", "paper-lab": "/paper-lab/", "primers": "/primers/", "atlas": "/atlas/",
+    "careers": "/career-tracks/", "pricing": "/pricing/", "tokens": "/account/tokens/", "account": "/account/",
+    "cli": "/cli/", "docs": "/docs/cli/",
+}
+
+
+@app.command("open")
+def open_page(
+    page: str = typer.Argument("home", metavar="[PAGE]", help=f"One of: {', '.join(PAGES)}."),
+) -> None:
+    """Open a kinetixai.ai page in your browser."""
+    if page not in PAGES:
+        output.error(f"unknown page {page!r}. Pages: {', '.join(PAGES)}")
+        raise typer.Exit(code=exitcodes.USAGE)
+    _open(_endpoint() + PAGES[page])
+
+
+@cache_app.command("info")
+def cache_info(json_out: bool = JSON) -> None:
+    """What is saved for each feed, how old its data is, and where."""
+    rows = feeds.status()
+    if json_out:
+        output.emit_json({"path": str(feeds.cache_dir()), "feeds": rows})
+        return
+    for r in rows:
+        if r["cached"]:
+            output.console.print(f"{r['feed']:8} {r.get('count') or '':>4} items  data as of {r['as_of'] or 'n/a'}"
+                                 f"  saved {r['saved_at']}" + ("  [yellow]stale[/yellow]" if r["stale"] else ""))
+        else:
+            output.console.print(f"{r['feed']:8} [dim]not saved yet[/dim]")
+    output.console.print(f"[dim]{feeds.cache_dir()}[/dim]")
+
+
+@cache_app.command("clear")
+def cache_clear(
+    everything: bool = typer.Option(False, "--all", help="Every endpoint, not just the current one."),
+    json_out: bool = JSON,
+) -> None:
+    """Delete the saved copies (they are fetched again when needed)."""
+    n = feeds.clear(everything=everything)
+    if json_out:
+        output.emit_json({"removed_files": n})
+    else:
+        output.console.print(f"[green]cleared[/green] {n} files")
+
+
+@app.command("status")
+@handled
+def research_status(
+    offline: bool = OFFLINE, refresh: bool = REFRESH, json_out: bool = JSON,
+) -> None:
+    """How current the Research Radar and conference deadlines are, as kinetixai.ai reports it."""
+    res = services.research_status(offline=_offline(offline), refresh=refresh)
+    if json_out:
+        output.emit_json(res)
+        return
+    output.research_status(res)
+
+
+@app.command()
+def diagnostics(
+    offline: bool = typer.Option(False, "--offline", help="Skip the network checks."),
+    json_out: bool = JSON,
+) -> None:
+    """A report to paste into a support request or GitHub issue. Contains no token and no library contents."""
+    ch = doctor_mod.run(offline=offline)
+    report = {
+        "kx": ch["kx"], "python": ch["python"]["version"], "os": ch["os"], "install": doctor_mod.install_method(),
+        "endpoint": ch["endpoint"], "signed_in": ch["auth"]["signed_in_token"], "token_store": ch["auth"]["store"],
+        "extras": {k: v["installed"] for k, v in ch["extras"].items()},
+        "ollama_running": ch["ollama"]["running"],
+        "network": [{k: n.get(k) for k in ("name", "ok", "status", "ms", "error")} for n in ch["network"]],
+        "feeds": feeds.status(),
+        "update_check": config.get("update_check", "on"),
+    }
+    if json_out:
+        output.emit_json(report)
+        return
+    lines = ["### kx diagnostics", "", "```"]
+    lines += [f"kx {report['kx']}  Python {report['python']}  {report['os']['system']} {report['os']['release']} "
+              f"({report['os']['machine']})  installed with {report['install']}",
+              f"endpoint {report['endpoint']}  signed in: {report['signed_in']}  token store: {report['token_store']}",
+              "extras: " + ", ".join(f"{k}={'yes' if v else 'no'}" for k, v in report["extras"].items())
+              + f"  ollama: {'running' if report['ollama_running'] else 'off'}"]
+    for n in report["network"]:
+        lines.append(f"net {n['name']:<15} {'ok' if n['ok'] else 'FAIL'} {n.get('status') or n.get('error') or ''}"
+                     + (f" {n['ms']} ms" if n.get("ms") is not None else ""))
+    for f in report["feeds"]:
+        lines.append(f"feed {f['feed']:<8} " + (f"as of {f['as_of']}{' STALE' if f['stale'] else ''}" if f["cached"] else "not saved"))
+    lines.append("```")
+    print("\n".join(lines))
+
+
+def _strip(res: dict, drop: tuple = ()) -> dict:
+    """The JSON envelope for feed answers (schema, dates, sources, data)."""
+    return {k: v for k, v in res.items() if k not in drop}
 
 
 # ── Library ───────────────────────────────────────────────────────────────
@@ -703,13 +1168,19 @@ def _download(paper: Paper, out: Path, client: httpx.Client) -> Path:
 
 
 def main() -> None:
-    """Console entry point. Keeps output from crashing on non-UTF-8 consoles."""
+    """Console entry point. Keeps output from crashing on non-UTF-8 consoles,
+    and shows a once-a-day upgrade notice on stderr after a successful run."""
     for stream in (sys.stdout, sys.stderr):
         try:
             stream.reconfigure(errors="replace")
         except (AttributeError, ValueError):
             pass
-    app()
+    try:
+        app()
+    except SystemExit as exc:
+        if exc.code in (0, None) and (sys.argv[1:2] or [""])[0] != "mcp":
+            updates.maybe_print()
+        raise
 
 
 if __name__ == "__main__":

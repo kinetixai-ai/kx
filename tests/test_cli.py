@@ -29,11 +29,13 @@ def test_scholar_rejects_google_scholar():
 
 
 def test_scholar_json(monkeypatch):
-    sample = [Researcher(name="Tri Dao", orcid="0000-0001-2345-6789", source="ORCID")]
-    monkeypatch.setattr(cli.orcid, "lookup", lambda *a, **k: sample)
+    sample = [Researcher(name="Tri Dao", orcid="0000-0001-2345-6789", source="OpenAlex").to_dict()]
+    monkeypatch.setattr(cli.services, "find_researchers",
+                        lambda *a, **k: {"query": "Tri Dao", "researchers": sample, "source": "OpenAlex",
+                                         "fetched_at": "2026-12-05T00:00:00+00:00", "warnings": []})
     res = runner.invoke(cli.app, ["scholar", "Tri Dao", "--json"])
     assert res.exit_code == 0
-    assert "Tri Dao" in res.stdout
+    assert "Tri Dao" in res.stdout and "OpenAlex" in res.stdout
 
 
 def test_ask(monkeypatch):

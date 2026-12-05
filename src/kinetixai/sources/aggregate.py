@@ -8,9 +8,12 @@ from . import arxiv, openalex, semantic_scholar
 
 SOURCES = {
     "arxiv": arxiv.search,
-    "semantic": semantic_scholar.search,
     "openalex": openalex.search,
+    "semantic": semantic_scholar.search,
 }
+# Searched when no --source is given. Semantic Scholar is opt-in only
+# (`--source semantic`), so a default search uses open indexes only.
+DEFAULT_SOURCES = ["arxiv", "openalex"]
 
 
 def search(
@@ -20,7 +23,7 @@ def search(
     sources: list[str] | None = None,
 ) -> tuple[list[Paper], list[str]]:
     """Return (merged papers, warnings). One failing source never aborts the rest."""
-    names = sources or list(SOURCES)
+    names = sources or list(DEFAULT_SOURCES)
     merged: dict[str, Paper] = {}
     warnings: list[str] = []
     for name in names:

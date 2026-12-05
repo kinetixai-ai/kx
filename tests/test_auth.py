@@ -1,7 +1,6 @@
 import json
 import os
 import stat
-import sys
 
 import httpx
 import pytest
@@ -108,16 +107,16 @@ def test_login_whoami_ask_logout_flow(mock_http):
     assert json.loads(res.stdout) == {"ok": True, "endpoint": "http://localhost:8793", "revoked": True, "removed": True}
     assert seen[-1].method == "DELETE" and seen[-1].url.params["id"] == "current"
     res = runner.invoke(cli.app, ["whoami", "--json"])
-    assert res.exit_code == 1 and json.loads(res.stdout)["user"] is None
+    assert res.exit_code == 3 and json.loads(res.stdout)["user"] is None
 
 
 def test_login_rejects_bad_and_revoked_tokens(mock_http):
     state = {"revoked": True}
     mock_http(api_router(state))
     res = runner.invoke(cli.app, ["login", "--token-stdin"], input="not-a-token\n")
-    assert res.exit_code == 1 and "kx_" in res.stderr
+    assert res.exit_code == 2 and "kx_" in res.stderr
     res = runner.invoke(cli.app, ["login", "--token-stdin"], input=TOKEN + "\n")
-    assert res.exit_code == 1 and "not accepted" in res.stderr
+    assert res.exit_code == 3 and "not accepted" in res.stderr
     assert auth.load("https://kinetixai.ai") is None
 
 
@@ -132,7 +131,7 @@ def test_whoami_with_revoked_token(mock_http):
     mock_http(api_router({"revoked": True}))
     auth.save("https://kinetixai.ai", TOKEN)
     res = runner.invoke(cli.app, ["whoami"])
-    assert res.exit_code == 1 and "no longer valid" in res.stderr
+    assert res.exit_code == 3 and "no longer valid" in res.stderr
 
 
 def test_ask_without_login_sends_no_token(mock_http):
@@ -152,7 +151,7 @@ def test_token_never_sent_over_plain_http_to_remote_hosts():
 def test_api_errors_are_readable(mock_http):
     mock_http(lambda r: httpx.Response(502, json={"ok": False, "error": "The model is busy right now."}))
     res = runner.invoke(cli.app, ["ask", "x"])
-    assert res.exit_code == 1 and "model is busy" in res.stderr
+    assert res.exit_code == 5 and "model is busy" in res.stderr  # 5: service unavailable
 
 
 def test_config_set_validates():
