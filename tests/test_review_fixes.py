@@ -102,8 +102,15 @@ def test_bad_config_file_falls_back_to_defaults(content, capsys):
     assert "warning:" in capsys.readouterr().err
     res = runner.invoke(cli.app, ["config", "show", "--json"])
     assert res.exit_code == 0 and json.loads(res.stdout)["settings"]["endpoint"] == "https://kinetixai.ai"
-    # and setting a value repairs the file instead of crashing on it
-    assert runner.invoke(cli.app, ["config", "set", "limit", "5"]).exit_code == 0
+    before = config.config_path().read_bytes()
+    res = runner.invoke(cli.app, ["config", "set", "limit", "5"])
+    if content.startswith("{") and content != "{not json":
+        # one bad value: the file is still trusted and setting another key keeps it
+        assert res.exit_code == 0
+    else:
+        # the whole file is unreadable: refused, never overwritten (it would drop every setting)
+        assert res.exit_code == 1 and "Nothing was changed" in res.stderr
+        assert config.config_path().read_bytes() == before
 
 
 def test_bad_env_endpoint_ignored(monkeypatch, capsys):

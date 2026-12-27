@@ -16,6 +16,7 @@ from __future__ import annotations
 import errno
 import json
 import os
+import re
 import stat
 import sys
 from pathlib import Path
@@ -51,6 +52,12 @@ class ConfigRefused(Exception):
 def refusal() -> str | None:
     """Why the settings file was ignored (defaults used), or None."""
     return _refusal[-1] if _refusal else None
+
+
+def mask(text: str) -> str:
+    """Hide anything between '//' and '@' (user:password) in free text, for
+    warnings that echo a value the user stored or exported."""
+    return re.sub(r"(?<=//)[^/@\s]+@", "***@", str(text))
 
 
 def redact_url(url):
@@ -118,7 +125,7 @@ def validate(key: str, value):
     value = value.strip()
     if key in URL_KEYS:
         if not valid_url(value):
-            raise ValueError(f"{key} must be an http(s) URL like https://kinetixai.ai, not {value!r}.")
+            raise ValueError(f"{key} must be an http(s) URL like https://kinetixai.ai, not {mask(value)!r}.")
         return value.rstrip("/")
     if key == "token_store" and value not in TOKEN_STORES:
         raise ValueError("token_store must be auto or file.")
@@ -156,11 +163,16 @@ def _stored(strict: bool = False) -> dict:
         return {}
     try:
         data = json.loads(raw.decode("utf-8"))
+        problem = None if isinstance(data, dict) else "does not hold a JSON object"
     except (ValueError, TypeError):
-        _warn(f"{path} is not valid JSON; using defaults.")
-        return {}
-    if not isinstance(data, dict):
-        _warn(f"{path} should hold a JSON object; using defaults.")
+        problem = "is not valid JSON"
+    if problem:
+        # Treated like any other refusal: reported to agents, and `config set`
+        # will not overwrite it (that would drop every other setting).
+        if strict:
+            raise ConfigRefused(f"the settings file (config.json) {problem}")
+        _refusal.append(f"the settings file (config.json) {problem}")
+        _warn(f"{path} {problem}; using the default settings.")
         return {}
     return data
 
@@ -180,14 +192,14 @@ def load() -> dict:
         if valid_url(env):
             cfg["endpoint"] = env.rstrip("/")
         else:
-            _warn(f"ignoring KINETIXAI_ENDPOINT={env!r}: not an http(s) URL.")
+            _warn(f"ignoring KINETIXAI_ENDPOINT={mask(env)!r}: not an http(s) URL.")
     host = os.environ.get("OLLAMA_HOST")
     if host:
         url = normalise_ollama(host)
         if valid_url(url):
             cfg["ollama_url"] = url
         else:
-            _warn(f"ignoring OLLAMA_HOST={host!r}: not a host or URL.")
+            _warn(f"ignoring OLLAMA_HOST={mask(host)!r}: not a host or URL.")
     return cfg
 
 

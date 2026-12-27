@@ -44,6 +44,14 @@
   stdlib's and httpx's URL parsers (localhost, 127.0.0.0/8, ::1,
   ::ffff:127.0.0.1); anything ambiguous (a backslash, several "@", 127.1,
   0.0.0.0, a trailing dot) counts as remote, so agents do not use it.
+- A `config.json` that is not valid JSON (or not an object) is a refusal
+  too: reported to agents, and `kx config set` will not overwrite it.
+  **Behaviour change:** before, `config set` replaced such a file.
+- Requests to a loopback KinetixAI endpoint (development) ignore the proxy
+  settings, so the bearer token is never sent through a proxy. Passwords in
+  the endpoint URL are masked in `kx doctor`, login/whoami/logout/ask messages,
+  API errors and settings warnings. A non-JSON answer from an Ollama URL (a
+  proxy page, a captive portal) is a plain error, not a crash.
 - A refused settings file is reported in every MCP tool result (`warnings`),
   and `kx config set` refuses to rewrite it (exit 1, nothing changed) instead
   of dropping the other settings. Passwords in URLs are masked in

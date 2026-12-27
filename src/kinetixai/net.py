@@ -29,11 +29,14 @@ class RateLimited(SourceError):
     pass
 
 
-def client(headers: dict | None = None, timeout: httpx.Timeout | float | None = None) -> httpx.Client:
+def client(headers: dict | None = None, timeout: httpx.Timeout | float | None = None,
+           direct: bool = False) -> httpx.Client:
+    """direct=True: ignore the environment's proxy settings (for loopback
+    hosts: httpx would otherwise send even localhost through HTTP_PROXY)."""
     h = {"User-Agent": UA}
     if headers:
         h.update(headers)
-    return httpx.Client(timeout=timeout or TIMEOUT, follow_redirects=True, headers=h)
+    return httpx.Client(timeout=timeout or TIMEOUT, follow_redirects=True, headers=h, trust_env=not direct)
 
 
 def _retry_after(r: httpx.Response) -> float | None:

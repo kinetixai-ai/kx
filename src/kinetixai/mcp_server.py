@@ -134,9 +134,12 @@ def _error_result(tool: str, message: str, payload: dict | None = None):
     parses the JSON (structuredContent or the first text block) keeps working."""
     from mcp.types import CallToolResult  # same import path in SDK 1.x and 2.x
 
+    from . import config
     data = dict(payload or {})
-    warnings = list(data.get("warnings") or [])
-    data.update({"ok": False, "error": message, "warnings": warnings or [message]})
+    warnings = list(data.get("warnings") or []) or [message]
+    if config.refusal():
+        warnings.append(f"{config.refusal()}; default settings were used.")
+    data.update({"ok": False, "error": message, "warnings": warnings})
     return CallToolResult.model_validate({
         "content": [
             {"type": "text", "text": json.dumps(data, indent=2, ensure_ascii=False)},
@@ -167,11 +170,11 @@ def _tool(check=None):
             if not isinstance(result, dict):  # already a CallToolResult
                 return result
             message = check(result) if check else None  # before the note below, which is not a source failure
+            if message:
+                return _error_result(fn.__name__, message, result)  # adds the settings note itself
             if config.refusal():
                 result["warnings"] = list(result.get("warnings") or []) + [
                     f"{config.refusal()}; default settings were used."]
-            if message:
-                return _error_result(fn.__name__, message, result)
             return result
         return wrapper
     return deco

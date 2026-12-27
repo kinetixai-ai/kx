@@ -43,7 +43,12 @@ JSON = typer.Option(False, "--json", help="Machine-readable JSON on stdout.")
 UA = net.UA  # kept for backwards compatibility
 
 
-def _client() -> httpx.Client:
+def _client(endpoint: str | None = None) -> httpx.Client:
+    """For a loopback KinetixAI endpoint (development), never use a proxy:
+    the request carries the bearer token."""
+    from .rag.ollama import is_local
+    if endpoint and is_local(endpoint):
+        return net.client(direct=True)
     return net.client()
 
 
@@ -304,12 +309,12 @@ def login(
     elif os.environ.get("KX_TOKEN"):
         token = os.environ["KX_TOKEN"].strip()
     else:
-        output.err.print(f"Create a token at {ep}/account/tokens/ and paste it below (input is hidden).")
+        output.err.print(f"Create a token at {config.redact_url(ep)}/account/tokens/ and paste it below (input is hidden).")
         token = getpass.getpass("Token: ").strip()
     if not auth.valid(token):
         output.error("that does not look like a KinetixAI token (they start with kx_).")
         raise typer.Exit(code=1)
-    with _client() as client:
+    with _client(ep) as client:
         user = KinetixApi(ep, client, token).me()
     if not user:
         output.error("the token was not accepted (revoked, expired, or for another endpoint).")
@@ -320,7 +325,7 @@ def login(
         output.emit_json({"ok": True, "endpoint": ep, "email": user.get("email"), "store": store,
                           "path": None if store == "keyring" else where})
     else:
-        output.console.print(f"[green]Logged in[/green] to {ep} as [bold]{user.get('email')}[/bold].")
+        output.console.print(f"[green]Logged in[/green] to {config.redact_url(ep)} as [bold]{user.get('email')}[/bold].")
         output.console.print(f"[dim]Token saved in {'your OS keyring' if store == 'keyring' else where}.[/dim]")
 
 
@@ -337,12 +342,12 @@ def logout(
     revoked = False
     if token and not local:
         try:
-            with _client() as client:
+            with _client(ep) as client:
                 KinetixApi(ep, client, token).revoke_current()
             revoked = True
         except ApiError as exc:
             if exc.status != 401:
-                output.warn(f"could not revoke the token on the server ({exc}). Revoke it at {ep}/account/tokens/.")
+                output.warn(f"could not revoke the token on the server ({exc}). Revoke it at {config.redact_url(ep)}/account/tokens/.")
     removed = auth.delete(ep)
     if os.environ.get("KX_TOKEN"):
         output.warn("KX_TOKEN is set in your environment; unset it too.")
@@ -367,9 +372,9 @@ def whoami(
         if json_out:
             output.emit_json({"endpoint": ep, "user": None})
         else:
-            output.error(f"not logged in. Create a token at {ep}/account/tokens/ and run `kx login`.")
+            output.error(f"not logged in. Create a token at {config.redact_url(ep)}/account/tokens/ and run `kx login`.")
         raise typer.Exit(code=1)
-    with _client() as client:
+    with _client(ep) as client:
         user = KinetixApi(ep, client, token).me()
     if json_out:
         output.emit_json({"endpoint": ep, "user": user, "token_source": auth.source(ep)})
@@ -382,7 +387,7 @@ def whoami(
     output.console.print(f"[bold]{user.get('email')}[/bold]" + (f"  ({user['name']})" if user.get("name") else ""))
     access = user.get("access") or {}
     plan = access.get("label") or (user.get("plan") or "free").title()
-    output.console.print(f"[dim]Plan:[/dim] {plan}   [dim]Endpoint:[/dim] {ep}")
+    output.console.print(f"[dim]Plan:[/dim] {plan}   [dim]Endpoint:[/dim] {config.redact_url(ep)}")
 
 
 @app.command()
@@ -394,7 +399,7 @@ def ask(
     """Ask KinetixAI and get a grounded, cited answer (uses your account when logged in)."""
     ep = _endpoint()
     token = auth.load(ep)
-    with _client() as client:
+    with _client(ep) as client:
         data = KinetixApi(ep, client, token).ask(question)
     output.answer(data, json_out)
 

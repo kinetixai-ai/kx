@@ -36,13 +36,15 @@ class KinetixApi:
         self.endpoint = endpoint.rstrip("/")
         self.client = client
         self.token = token
+        from .config import redact_url
+        self.shown = redact_url(self.endpoint)  # for messages: no password
         try:
             scheme = urlparse(self.endpoint).scheme
         except ValueError:
-            raise ApiError(f"{self.endpoint!r} is not a valid endpoint.")
+            raise ApiError(f"{self.shown!r} is not a valid endpoint.")
         if token and scheme != "https" and not _loopback(self.endpoint):
             raise ApiError(
-                f"refusing to send your API token over plain http to {self.endpoint}. "
+                f"refusing to send your API token over plain http to {self.shown}. "
                 "Use an https endpoint (or localhost for development)."
             )
 
@@ -53,11 +55,11 @@ class KinetixApi:
         try:
             r = self.client.request(method, f"{self.endpoint}{path}", headers=self._headers(), **kwargs)
         except httpx.TimeoutException:
-            raise ApiError(f"{self.endpoint} timed out. Try again in a moment.")
+            raise ApiError(f"{self.shown} timed out. Try again in a moment.")
         except (httpx.InvalidURL, httpx.UnsupportedProtocol, ValueError):
-            raise ApiError(f"{self.endpoint!r} is not a valid endpoint. Fix it with `kx config set endpoint https://kinetixai.ai`.")
+            raise ApiError(f"{self.shown!r} is not a valid endpoint. Fix it with `kx config set endpoint https://kinetixai.ai`.")
         except httpx.HTTPError as exc:
-            raise ApiError(f"could not reach {self.endpoint} ({exc.__class__.__name__}).")
+            raise ApiError(f"could not reach {self.shown} ({exc.__class__.__name__}).")
         if r.status_code == 404:
             raise ApiError(
                 "the KinetixAI API is not available at this endpoint. "

@@ -36,9 +36,9 @@ def _probe(name: str, url: str, c: httpx.Client) -> dict:
         r = c.get(url)
         ms = int((time.perf_counter() - t0) * 1000)
         ok = r.status_code < 500 and r.status_code not in (403, 407)
-        return {"name": name, "url": url, "ok": ok, "status": r.status_code, "ms": ms}
+        return {"name": name, "url": config.redact_url(url), "ok": ok, "status": r.status_code, "ms": ms}
     except httpx.HTTPError as exc:
-        return {"name": name, "url": url, "ok": False, "status": None, "error": exc.__class__.__name__}
+        return {"name": name, "url": config.redact_url(url), "ok": False, "status": None, "error": exc.__class__.__name__}
 
 
 def run(offline: bool = False) -> dict:
@@ -57,7 +57,7 @@ def run(offline: bool = False) -> dict:
             "rag_index": str(rag_index.index_path()),
             "kx": shutil.which("kx"),
         },
-        "endpoint": endpoint,
+        "endpoint": config.redact_url(endpoint),
         "auth": {"signed_in_token": auth.source(endpoint) is not None, "token_source": auth.source(endpoint),
                  "store": auth.store_name()},
         "library": {"papers": None},

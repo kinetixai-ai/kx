@@ -13,6 +13,7 @@ from kinetixai import net
 from kinetixai.rag import ollama
 
 REAL_OLLAMA_MODELS = ollama.models  # conftest fakes it; real-server tests restore it
+REAL_NET_CLIENT = net.client  # likewise
 
 # Proxy settings from the machine running the tests must not leak in: httpx
 # and urllib read both spellings, and lower case wins over upper case.
@@ -56,16 +57,19 @@ def mock_http(monkeypatch):
     records the requests in the returned list."""
     def install(handler):
         seen: list[httpx.Request] = []
+        seen_direct: list[bool] = []
 
         def wrapped(request):
             seen.append(request)
             return handler(request)
 
-        def factory(headers=None, timeout=None):
+        def factory(headers=None, timeout=None, direct=False):
+            seen_direct.append(direct)
             h = {"User-Agent": net.UA}
             h.update(headers or {})
             return httpx.Client(transport=httpx.MockTransport(wrapped), headers=h)
         monkeypatch.setattr(net, "client", factory)
+        install.direct = seen_direct  # direct= flag of each client kx asked for
         return seen
     return install
 

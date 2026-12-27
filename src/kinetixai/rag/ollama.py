@@ -73,18 +73,30 @@ def has_model(installed: list[str] | None, name: str) -> bool:
     return any(m == name or m == want or m.split(":")[0] == name for m in installed)
 
 
+def _json(r: httpx.Response) -> dict:
+    """Ollama's JSON body; anything else (a proxy page, a captive portal) is a
+    SourceError with a plain message, never a ValueError."""
+    try:
+        data = r.json()
+    except ValueError:
+        raise net.SourceError(SOURCE, f"the server did not answer like Ollama (HTTP {r.status_code}, not JSON).")
+    if not isinstance(data, dict):
+        raise net.SourceError(SOURCE, f"the server did not answer like Ollama (HTTP {r.status_code}).")
+    return data
+
+
 def embed(url: str, model: str, texts: list[str], client: httpx.Client) -> list[list[float]]:
     base = url.rstrip("/")
     r = net.request(client, "POST", base + "/api/embed", source=SOURCE, allow_404=True, retries=0,
                     json={"model": model, "input": texts})
     if r is not None:
-        return r.json().get("embeddings") or []
+        return _json(r).get("embeddings") or []
     # Ollama < 0.3 only has the single-prompt endpoint
     out = []
     for t in texts:
         r = net.request(client, "POST", base + "/api/embeddings", source=SOURCE, retries=0,
                         json={"model": model, "prompt": t})
-        out.append(r.json().get("embedding") or [])
+        out.append(_json(r).get("embedding") or [])
     return out
 
 
@@ -92,4 +104,4 @@ def chat(url: str, model: str, messages: list[dict], client: httpx.Client) -> st
     r = net.request(client, "POST", url.rstrip("/") + "/api/chat", source=SOURCE, retries=0,
                     json={"model": model, "messages": messages, "stream": False,
                           "options": {"temperature": 0.2}})
-    return ((r.json().get("message") or {}).get("content") or "").strip()
+    return ((_json(r).get("message") or {}).get("content") or "").strip()
