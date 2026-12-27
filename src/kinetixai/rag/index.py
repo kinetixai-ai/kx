@@ -5,6 +5,7 @@ import base64
 import hashlib
 import json
 import math
+import os
 from array import array
 from datetime import datetime, timezone
 from pathlib import Path
@@ -48,10 +49,25 @@ def _hash(text: str) -> str:
     return hashlib.sha1(text.encode("utf-8")).hexdigest()
 
 
-def load_index() -> dict | None:
+def _owned_by_someone_else(p: Path) -> bool:
+    """POSIX: the index belongs to another OS user (a shared or redirected
+    KX_DATA_DIR). Windows has no getuid; the profile's ACLs apply there."""
+    getuid = getattr(os, "getuid", None)
+    if getuid is None:
+        return False
+    try:
+        return p.stat().st_uid != getuid()
+    except OSError:
+        return False
+
+
+def load_index(strict: bool = False) -> dict | None:
     p = index_path()
     if not p.is_file():
         return None
+    if strict and _owned_by_someone_else(p):
+        raise RagError("the index belongs to another OS user; kx only answers from your own. "
+                       "Rebuild it with `kx rag index`.")
     try:
         return json.loads(p.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -67,14 +83,47 @@ def _hidden(path: Path, root: Path) -> bool:
     return any(part.startswith(".") for part in parts)
 
 
+def _inside(path: Path, root: Path) -> bool:
+    return path == root or path.is_relative_to(root)
+
+
+def _allowed(doc: dict, roots: list[Path]) -> str | None | bool:
+    """For confined (agent) answers: False when the passage must not be
+    returned; otherwise the path to show, never an absolute one. Library
+    entries were added by the user; files must still resolve inside a
+    folder (or be a file) the user indexed, so a symlink swapped in after
+    indexing, or an edited index, cannot point it at other files."""
+    kind, path = doc.get("kind"), doc.get("path")
+    if kind == "library":
+        return Path(path).name if path else None
+    if kind != "file" or not path:
+        return False
+    try:
+        real = Path(path).resolve()
+    except (OSError, RuntimeError):
+        return False
+    for root in roots:
+        if real == root:
+            return real.name
+        if real.is_relative_to(root):
+            return real.relative_to(root).as_posix()
+    return False
+
+
 def _scan(paths: list[str], warnings: list[str]) -> list[Path]:
     files: list[Path] = []
     wanted = TEXT_SUFFIXES | {".pdf"}
     for raw in paths:
         p = Path(raw).expanduser()
         if p.is_dir():
-            files += sorted(f for f in p.rglob("*")
-                            if f.is_file() and f.suffix.lower() in wanted and not _hidden(f, p))
+            root = p.resolve()
+            for f in sorted(p.rglob("*")):
+                if not (f.is_file() and f.suffix.lower() in wanted and not _hidden(f, p)):
+                    continue
+                if not _inside(f.resolve(), root):
+                    warnings.append(f"skipped {f.name}: it links outside the indexed folder")
+                    continue
+                files.append(f)
         elif p.is_file():
             files.append(p)
         else:
@@ -178,7 +227,7 @@ def build(extra_paths: list[str] | None = None, embeddings: bool | None = None,
         "docs": docs,
         "chunks": chunks,
     }
-    config.write_text_atomic(index_path(), json.dumps(data, ensure_ascii=False))
+    config.write_text_atomic(index_path(), json.dumps(data, ensure_ascii=False), private=True)
     return {
         "documents": len(docs),
         "chunks": len(chunks),
@@ -189,12 +238,32 @@ def build(extra_paths: list[str] | None = None, embeddings: bool | None = None,
     }
 
 
-def retrieve(question: str, k: int = 5, idx: dict | None = None, use_embeddings: bool = True) -> tuple[list[dict], str]:
-    """Top-k passages and the retrieval mode used ('bm25' or 'hybrid')."""
-    idx = idx or load_index()
+def retrieve(question: str, k: int = 5, idx: dict | None = None, use_embeddings: bool = True,
+             confined: bool = False) -> tuple[list[dict], str]:
+    """Top-k passages and the retrieval mode used ('bm25' or 'hybrid').
+
+    confined=True (the MCP server): only passages _allowed() lets through,
+    with relative paths only."""
+    idx = idx or load_index(strict=confined)
     if not idx or not idx.get("chunks"):
         raise RagError("the index is empty. Add papers with `kx library add`, then run `kx rag index`.")
     chunks, docs = idx["chunks"], idx["docs"]
+    shown: dict[int, str | None] = {}
+    if confined:
+        roots = []
+        for r in idx.get("paths") or []:
+            try:
+                roots.append(Path(r).resolve())
+            except (OSError, RuntimeError):
+                pass
+        for di, d in enumerate(docs):
+            v = _allowed(d, roots)
+            if v is not False:
+                shown[di] = v
+        keep = [i for i, c in enumerate(chunks) if c.get("doc") in shown]
+        if not keep:
+            raise RagError("no indexed passage is inside the folders you indexed. Run `kx rag index`.")
+        chunks = [chunks[i] for i in keep]
     bm = BM25([tokens(c["text"]) for c in chunks])
     kw = bm.scores(tokens(question))
     ranked_kw = sorted(range(len(chunks)), key=lambda i: -kw[i])
@@ -229,17 +298,18 @@ def retrieve(question: str, k: int = 5, idx: dict | None = None, use_embeddings:
     out = []
     for n, i in enumerate(best, 1):
         c, d = chunks[i], docs[chunks[i]["doc"]]
+        path = shown.get(chunks[i]["doc"]) if confined else d.get("path")
         out.append({"n": n, "text": c["text"], "title": d["title"], "key": d["key"],
-                    "page": c.get("page"), "path": d.get("path"), "score": round(fused[i], 5)})
+                    "page": c.get("page"), "path": path, "score": round(fused[i], 5)})
     return out, mode
 
 
-def ask(question: str, k: int = 5, llm: bool = True, model: str | None = None) -> dict:
+def ask(question: str, k: int = 5, llm: bool = True, model: str | None = None, confined: bool = False) -> dict:
     """Answer from local passages. Uses Ollama for the answer when it is running;
     otherwise returns the passages themselves."""
     cfg = config.load()
     url = cfg["ollama_url"]
-    passages, mode = retrieve(question, k)
+    passages, mode = retrieve(question, k, confined=confined)
     result = {
         "question": question,
         "answer": None,

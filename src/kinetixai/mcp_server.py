@@ -12,9 +12,12 @@ second text block says what went wrong in one sentence. Unknown tools and
 malformed requests stay JSON-RPC protocol errors (the SDK does that).
 
 rag_ask returns passages from the user's own documents to the agent (and so
-to whatever model the agent uses). It answers only when the server was
-started with --private-rag; otherwise it returns an error that says how to
-turn it on.
+to whatever model the agent uses). It is only registered when the server is
+started with --private-rag; without the flag tools/list does not offer it and
+a call to it is an unknown-tool error. With the flag it answers only from the
+index in this OS user's kx data directory, only with passages from library
+entries or from files that still resolve inside a folder the user indexed,
+and without absolute paths (a path relative to the indexed folder instead).
 """
 from __future__ import annotations
 
@@ -33,14 +36,35 @@ INSTRUCTIONS = (
     "KinetixAI research tools. search_papers finds papers across arXiv, Semantic Scholar and OpenAlex. "
     "get_paper resolves an arXiv id or DOI. find_code, find_models and find_datasets link a paper (use its "
     "arXiv id) to GitHub implementations and Hugging Face models and datasets. library_search searches the "
-    "user's local paper library. rag_ask answers from passages of the user's own documents; it only works when "
-    "the user started the server with --private-rag. A failed call comes back with isError true and an error "
+    "user's local paper library. rag_ask (only offered when the user started the server "
+    "with --private-rag) answers from passages of the user's own documents. A failed call comes back with isError true and an error "
     "message; partial results from the sources that did answer are kept."
 )
 
 PRIVATE_RAG_FLAG = "--private-rag"
 
-TOOLS = ["search_papers", "get_paper", "find_code", "find_models", "find_datasets", "library_search", "rag_ask"]
+# Offered to every agent.
+TOOLS = ["search_papers", "get_paper", "find_code", "find_models", "find_datasets", "library_search"]
+# Only with --private-rag: they return text from the user's own documents.
+PRIVATE_TOOLS = ["rag_ask"]
+
+
+def tool_names(private_rag: bool = False) -> list[str]:
+    return TOOLS + (PRIVATE_TOOLS if private_rag else [])
+
+
+def _scrub(message: str) -> str:
+    """Keep the user's home directory out of messages sent to the agent."""
+    home = str(Path.home())
+    if len(home) > 1:
+        message = message.replace(home, "~")
+    return message
+
+
+def _exc_message(exc: Exception) -> str:
+    if isinstance(exc, OSError):  # str() would carry the file name
+        return f"{exc.__class__.__name__}: {exc.strerror or 'file error'}"
+    return _scrub(str(exc) or exc.__class__.__name__)
 
 
 class MissingMcp(Exception):
@@ -106,7 +130,7 @@ def _tool(check=None):
             try:
                 result = fn(*args, **kwargs)
             except Exception as exc:  # noqa: BLE001 - every failure becomes a structured result
-                return _error_result(fn.__name__, str(exc) or exc.__class__.__name__)
+                return _error_result(fn.__name__, _exc_message(exc))
             if not isinstance(result, dict):  # already a CallToolResult
                 return result
             message = check(result) if check else None
@@ -205,21 +229,15 @@ def build_server(private_rag: bool = False):
         """Search the user's local KinetixAI paper library by keyword (title, authors, abstract, tags)."""
         return services.library_search(_need_text(query, "query"), _clip(limit))
 
+    if not private_rag:
+        return server  # rag_ask is not registered: not listed, and calling it is an unknown tool
+
     @server.tool()
     @_tool()
     def rag_ask(question: str, k: int = 5, use_llm: bool = True) -> dict:
         """Answer a question with cited passages from the user's own indexed documents (BM25, plus a local
-        Ollama model when available). Only works when the user started the server with --private-rag.
-        Run `kx rag index` first."""
-        if not private_rag:
-            return _error_result(
-                "rag_ask",
-                "rag_ask is off: it would send passages from the user's own documents to this agent. "
-                f"The user can turn it on by starting the server as `kx mcp {PRIVATE_RAG_FLAG}` "
-                f"(add \"{PRIVATE_RAG_FLAG}\" to args in the MCP client config).",
-                {"question": question, "answer": None, "passages": [], "enabled": False},
-            )
-        return services.rag_ask(_need_text(question, "question"), k=_clip(k, 1, 20), llm=use_llm)
+        Ollama model when available). The user enabled this with --private-rag. Run `kx rag index` first."""
+        return services.rag_ask(_need_text(question, "question"), k=_clip(k, 1, 20), llm=use_llm, confined=True)
 
     return server
 
@@ -423,6 +441,6 @@ def info(private_rag: bool = False) -> dict:
         available = True
     except MissingMcp:
         available = False
-    return {"server": "kinetixai", "version": __version__, "transport": "stdio", "tools": TOOLS,
+    return {"server": "kinetixai", "version": __version__, "transport": "stdio", "tools": tool_names(private_rag),
             "mcp_installed": available, "command": [command_path(), *server_args(private_rag)],
             "private_rag": private_rag, "clients": list(CLIENTS)}

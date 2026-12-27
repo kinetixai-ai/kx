@@ -8,9 +8,21 @@
   printed nothing on stdout when they failed.
 - MCP: `rag_ask` is off unless the server is started with `kx mcp --private-rag`
   (behaviour change). Its results carry passages from the user's own documents
-  to the agent and its model. Without the flag the tool is still listed and
-  returns an error that says how to turn it on. `kx mcp --config <client>
+  to the agent and its model. Without the flag the tool is not registered:
+  it is not in `tools/list`, and a call to it is an unknown-tool error.
+  `kx mcp --config <client>
   --private-rag [--write]` puts the flag in the generated config.
+- MCP `rag_ask` with `--private-rag` is confined: it answers only from the
+  current OS user's index (POSIX: an index owned by another user is refused),
+  only with passages from library entries or files that still resolve inside an
+  indexed folder or file, and with relative paths instead of absolute ones.
+  `kx rag index` skips files that link outside the folder being indexed. The
+  CLI (`kx rag ask`) is unchanged for the user's own terminal.
+- The RAG index and the library file are written owner-only (0600; a new
+  directory 0700). MCP tool error messages no longer include file paths or
+  the home directory.
+- Tests no longer depend on the machine's proxy settings (all proxy variables
+  are cleared, both spellings).
 - MCP: failures are tool execution errors as the MCP spec describes them
   (`isError: true`). This covers an exception, every source a tool asked failing,
   and invalid arguments (empty query/id, a `get_paper` id that is not an arXiv id

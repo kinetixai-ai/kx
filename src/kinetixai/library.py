@@ -75,7 +75,7 @@ def load() -> list[dict]:
 
 def save(items: list[dict]) -> Path:
     path = library_path()
-    config.write_text_atomic(path, json.dumps({"version": VERSION, "papers": items}, indent=2, ensure_ascii=False) + "\n")
+    config.write_text_atomic(path, json.dumps({"version": VERSION, "papers": items}, indent=2, ensure_ascii=False) + "\n", private=True)
     return path
 
 

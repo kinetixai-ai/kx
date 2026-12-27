@@ -43,7 +43,8 @@ def _structured(res):
 
 
 def _env(tmp_path):
-    env = dict(os.environ, KX_CONFIG_DIR=str(tmp_path / "c"), KX_DATA_DIR=str(tmp_path / "d"),
+    from conftest import clean_env
+    env = clean_env(KX_CONFIG_DIR=str(tmp_path / "c"), KX_DATA_DIR=str(tmp_path / "d"),
                KX_NO_KEYRING="1", HTTPS_PROXY=DEAD_PROXY, HTTP_PROXY=DEAD_PROXY, ALL_PROXY=DEAD_PROXY,
                https_proxy=DEAD_PROXY, http_proxy=DEAD_PROXY, all_proxy=DEAD_PROXY, NO_PROXY="", no_proxy="",
                OLLAMA_HOST="http://127.0.0.1:9")
@@ -104,18 +105,17 @@ def test_sdk_client_initialize_list_and_offline_calls(tmp_path, indexed_env):
     assert {t.name for t in tools} == set(mcp_server.TOOLS)
     schemas = {t.name: _g(t, "input_schema", "inputSchema") for t in tools}
     assert schemas["library_search"]["required"] == ["query"]
-    assert schemas["rag_ask"]["properties"]["use_llm"]["type"] == "boolean"
+    assert "rag_ask" not in schemas
 
     lib = out["lib"]
     assert not _is_error(lib)
     assert [p["key"] for p in _payload(lib)["papers"]] == ["arxiv:2205.14135", "arxiv:1706.03762"]
 
-    # rag_ask is listed but refuses without --private-rag, and says how to turn it on.
+    # Without --private-rag, rag_ask is not offered at all, and calling it anyway is an
+    # unknown tool (a protocol error or an isError result, depending on the SDK): no passages.
     off = out["rag_off"]
-    assert _is_error(off)
-    assert _payload(off)["ok"] is False and _payload(off)["passages"] == []
-    assert "--private-rag" in _payload(off)["error"] and "--private-rag" in off.content[1].text
-    assert _structured(off) == _payload(off)
+    assert isinstance(off, Exception) or _is_error(off)
+    assert "LoRA" not in str(off) and "low-rank" not in str(off).lower()
 
     # Input failures: schema validation by the SDK, and kx's own checks.
     assert _is_error(out["missing_arg"])
@@ -124,9 +124,13 @@ def test_sdk_client_initialize_list_and_offline_calls(tmp_path, indexed_env):
 
 
 def test_sdk_client_private_rag_opt_in(tmp_path, indexed_env):
-    _, _, out, _ = _run(tmp_path, indexed_env, ["--private-rag"], {
+    _, tools, out, _ = _run(tmp_path, indexed_env, ["--private-rag"], {
         "rag": ("rag_ask", {"question": "what does LoRA freeze?", "k": 2, "use_llm": False}),
     })
+    from kinetixai import mcp_server
+    assert {t.name for t in tools} == set(mcp_server.tool_names(private_rag=True))
+    schemas = {t.name: _g(t, "input_schema", "inputSchema") for t in tools}
+    assert schemas["rag_ask"]["properties"]["use_llm"]["type"] == "boolean"
     rag = out["rag"]
     assert not _is_error(rag)
     r = _payload(rag)

@@ -41,19 +41,21 @@ send({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "lib
 res = recv(3)["result"]
 payload = res.get("structuredContent") or json.loads(res["content"][0]["text"])
 print("tools/call library_search ->", [x["key"] for x in payload["papers"]], "isError", res.get("isError"))
+# Off by default: rag_ask is not offered, and calling it is an unknown tool, never passages.
+if "rag_ask" in {t["name"] for t in tools}:
+    raise SystemExit("rag_ask must not be listed without --private-rag")
 send({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "rag_ask", "arguments": {"question": "what does LoRA freeze?", "k": 2, "use_llm": False}}})
-res = recv(4)["result"]
-# Off by default: passages from the user's documents only with --private-rag.
-if not res.get("isError") or "--private-rag" not in json.loads(res["content"][0]["text"])["error"]:
-    raise SystemExit(f"rag_ask should refuse without --private-rag: {res}")
-print("tools/call rag_ask (default) -> isError", res.get("isError"))
+msg = recv(4)
+if "error" not in msg and not msg["result"].get("isError"):
+    raise SystemExit(f"rag_ask should be unavailable without --private-rag: {msg}")
+print("tools/call rag_ask (default) -> unavailable")
 send({"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "get_paper", "arguments": {"id": "not a paper id"}}})
 res = recv(5)["result"]
 payload = json.loads(res["content"][0]["text"])
 if not res.get("isError") or payload.get("ok") is not False:
     raise SystemExit(f"bad input should be a tool error: {res}")
 print("tools/call get_paper (bad id) -> isError", res.get("isError"), "ok", payload["ok"])
-expected = {"search_papers", "get_paper", "find_code", "find_models", "find_datasets", "library_search", "rag_ask"}
+expected = {"search_papers", "get_paper", "find_code", "find_models", "find_datasets", "library_search"}
 missing = expected - {t["name"] for t in tools}
 if missing:
     raise SystemExit(f"missing tools: {sorted(missing)}")
@@ -67,6 +69,9 @@ send({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
     "clientInfo": {"name": "kx-e2e", "version": "0"}}})
 recv(1)
 send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+send({"jsonrpc": "2.0", "id": 9, "method": "tools/list"})
+if "rag_ask" not in {t["name"] for t in recv(9)["result"]["tools"]}:
+    raise SystemExit("rag_ask should be listed with --private-rag")
 send({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "rag_ask", "arguments": {"question": "what does LoRA freeze?", "k": 2, "use_llm": False}}})
 res = recv(2)["result"]
 if res.get("isError"):

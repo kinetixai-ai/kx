@@ -161,9 +161,23 @@ def set_value(key: str, value) -> Path:
     return save(stored)
 
 
-def write_text_atomic(path: Path, text: str) -> None:
-    """Write via a temp file and os.replace, which is atomic on POSIX and Windows."""
-    path.parent.mkdir(parents=True, exist_ok=True)
+def write_text_atomic(path: Path, text: str, private: bool = False) -> None:
+    """Write via a temp file and os.replace, which is atomic on POSIX and Windows.
+
+    private=True: the file is created owner-only (0600) and a new parent
+    directory 0700, so other OS users on the machine cannot read it (POSIX;
+    on Windows the user profile's ACLs do that)."""
+    path.parent.mkdir(parents=True, exist_ok=True, **({"mode": 0o700} if private else {}))
     tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(text, encoding="utf-8")
+    if private:
+        try:
+            tmp.unlink()
+        except FileNotFoundError:
+            pass
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        os.chmod(tmp, 0o600)
+    else:
+        tmp.write_text(text, encoding="utf-8")
     os.replace(tmp, path)

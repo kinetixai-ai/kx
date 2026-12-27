@@ -87,7 +87,7 @@ says so on every answer.
 ## MCP tools
 
 `search_papers`, `get_paper`, `find_code`, `find_models`, `find_datasets`,
-`library_search`, `rag_ask`. Works with MCP SDK 1.x and 2.x. For Open WebUI,
+`library_search`, and `rag_ask` only with `--private-rag`. Works with MCP SDK 1.x and 2.x. For Open WebUI,
 expose it through mcpo: `uvx mcpo --port 8000 -- kx mcp`.
 
 `kx mcp --config <client>` only prints a snippet; it never edits your files.
@@ -99,8 +99,14 @@ Next release (0.2.2, unreleased; not in 0.2.1 on PyPI):
   agent, and so to whatever model the agent uses, which may be a cloud model.
   Start the server with `kx mcp --private-rag` to allow it, or generate a
   config that does: `kx mcp --config <client> --private-rag [--write]`.
-  Without the flag `rag_ask` is still listed but returns an error saying how
-  to turn it on. `library_search` stays on: it returns your library entries
+  Without the flag `rag_ask` is not offered to the agent at all (not in
+  `tools/list`; calling it is an unknown-tool error). With the flag it answers
+  only from the index in your own kx data directory (refused if another OS
+  user owns it), only with passages from your library or from files that
+  still resolve inside a folder you indexed (links that point outside are not
+  indexed), and it shows paths relative to that folder, not absolute ones.
+  The index and library files are written owner-only (0600). Tool error
+  messages do not include file paths. `library_search` stays on: it returns your library entries
   (title, authors, abstract, tags and the local PDF path, if any).
 - **Failures are MCP tool errors.** When every source a tool asked failed
   (network, proxy, provider down) or an argument is invalid, the result has

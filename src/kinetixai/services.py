@@ -119,5 +119,6 @@ def library_search(query: str, limit: int = 10) -> dict:
     return {"query": query, "papers": hits, "total": len(library.load())}
 
 
-def rag_ask(question: str, k: int = 5, llm: bool = True, model: str | None = None) -> dict:
-    return rag_index.ask(question, k=k, llm=llm, model=model)
+def rag_ask(question: str, k: int = 5, llm: bool = True, model: str | None = None,
+            confined: bool = False) -> dict:
+    return rag_index.ask(question, k=k, llm=llm, model=model, confined=confined)
