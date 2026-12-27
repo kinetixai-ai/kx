@@ -111,7 +111,8 @@ for a in (["whoami", "--json"], ["ask", "q", "--json"]):
     run(a, env=dict(base, KX_TOKEN=TOKEN))
 # Refused settings files must fail closed: no request to any endpoint, non-zero exit.
 fail_open = []
-for kind in ("world-writable", "symlink", "bad-json"):
+# Windows has no owner/mode check and no O_NOFOLLOW (documented): only invalid JSON is refused there.
+for kind in (("bad-json",) if os.name == "nt" else ("world-writable", "symlink", "bad-json")):
     d = tempfile.mkdtemp(prefix="kxcred-cfg-")
     atexit.register(shutil.rmtree, d, True)
     env = dict(base, KX_CONFIG_DIR=d, KX_TOKEN=TOKEN)
