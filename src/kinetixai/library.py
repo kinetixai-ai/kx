@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import shutil
 import unicodedata
@@ -68,10 +69,11 @@ def load() -> list[dict]:
         raw = config.read_private_bytes(path, MAX_LIBRARY_BYTES)
     except config.UnsafeFile as exc:
         # No path in the message: it can reach an agent over MCP.
-        raise LibraryError(f"the library file {exc}, so kx will not use it. "
-                           "Move it out of kx's data directory to start a new library.")
+        raise LibraryError(f"the library file {exc}. kx will not use it until that is fixed; "
+                           "nothing was changed or deleted.")
     if raw is None:
         return []
+    config.tighten_dir(path.parent)
     try:
         data = json.loads(raw.decode("utf-8"))
     except ValueError as exc:
@@ -178,12 +180,15 @@ def from_local_pdf(path: Path, copy: bool = False) -> tuple[Paper, Path]:
         pass
     dest = path
     if copy:
-        pdf_dir().mkdir(parents=True, exist_ok=True)
+        pdf_dir().mkdir(parents=True, exist_ok=True, mode=0o700)
+        config.tighten_dir(config.data_dir())
+        config.tighten_dir(pdf_dir())
         # The content hash in the name means two different files called
         # paper.pdf never overwrite each other's copy.
         dest = pdf_dir() / f"{path.stem}-{file_digest(path)[:10]}{path.suffix}"
         if dest.resolve() != path and not dest.exists():
             shutil.copy2(path, dest)
+            os.chmod(dest, 0o600)  # copy2 keeps the source's mode; the copy is private
     return Paper(title=title, authors=authors, source="local file"), dest
 
 

@@ -168,25 +168,15 @@ class UnsafeFile(Exception):
     message says why and never contains the path."""
 
 
-def _private_group(gid: int) -> bool:
-    """POSIX user-private group (umask 002 systems): the group is named after
-    the user and has no other members, so group-write grants nobody else."""
-    try:
-        import grp
-        import pwd
-        g, me = grp.getgrgid(gid), pwd.getpwuid(os.getuid()).pw_name
-    except (ImportError, KeyError, OSError):
-        return False
-    return g.gr_name == me and set(g.gr_mem) <= {me}
-
-
 def read_private_bytes(path: Path, limit: int, follow: bool = False) -> bytes | None:
     """Read a file kx treats as private, through one handle, or refuse.
 
     None when it does not exist. Raises UnsafeFile when it is a symbolic link
     (unless follow), not a regular file, too large, unreadable, or (POSIX)
-    owned by another OS user or writable by other users. An owned file that
-    others can read is tightened to 0600 (files written by kx 0.2.1).
+    owned by another OS user (never accepted) or writable by every user. An
+    owned file that the group or others can read or write is tightened to
+    0600 first (kx 0.2.1 wrote 0644, or 0664 under umask 002); if that fails
+    for a group-writable file it is refused with the chmod to run.
     Windows has no owner check here: the user profile's ACLs are the boundary.
     """
     nofollow = 0 if follow else getattr(os, "O_NOFOLLOW", 0)
@@ -196,7 +186,9 @@ def read_private_bytes(path: Path, limit: int, follow: bool = False) -> bytes | 
         return None
     except OSError as exc:
         if nofollow and exc.errno == errno.ELOOP:
-            raise UnsafeFile("is a symbolic link")
+            raise UnsafeFile(f"({Path(path).name}) is a symbolic link; kx does not follow links for its own "
+                             "files (dotfile managers such as stow or chezmoi create them). Replace the link "
+                             "with the file itself")
         raise UnsafeFile(f"could not be opened ({exc.strerror or exc.__class__.__name__})")
     try:
         st = os.fstat(fd)
@@ -209,15 +201,21 @@ def read_private_bytes(path: Path, limit: int, follow: bool = False) -> bytes | 
     with os.fdopen(fd, "rb") as fh:
         getuid = getattr(os, "getuid", None)
         if getuid is not None:
+            name = Path(path).name
             if st.st_uid != getuid():
-                raise UnsafeFile("belongs to another OS user")
-            if st.st_mode & 0o002 or (st.st_mode & 0o020 and not _private_group(st.st_gid)):
-                raise UnsafeFile("can be changed by other OS users")
+                raise UnsafeFile(f"({name}) belongs to another OS user; kx never uses another user's files")
+            if st.st_mode & 0o002:
+                raise UnsafeFile(
+                    f"({name}) can be changed by every OS user. Shared or Windows-mounted drives (CIFS, "
+                    "drvfs) show every file that way: keep KX_DATA_DIR on a local disk. If you trust the "
+                    f"file, run `chmod 600 {name}` in kx's data directory (`kx doctor` shows it)")
             if st.st_mode & 0o077:
                 try:
                     os.fchmod(fh.fileno(), 0o600)
                 except OSError:
-                    pass
+                    if st.st_mode & 0o020:
+                        raise UnsafeFile(f"({name}) can be changed by the group and could not be made "
+                                         f"private; run `chmod 600 {name}` in kx's data directory")
         if st.st_size > limit:
             raise UnsafeFile(f"is larger than {limit // (1024 * 1024)} MiB")
         try:
@@ -248,6 +246,8 @@ def write_text_atomic(path: Path, text: str, private: bool = False) -> None:
     directory 0700, so other OS users on the machine cannot read it (POSIX;
     on Windows the user profile's ACLs do that)."""
     path.parent.mkdir(parents=True, exist_ok=True, **({"mode": 0o700} if private else {}))
+    if private:
+        tighten_dir(path.parent)
     tmp = path.with_name(path.name + ".tmp")
     if private:
         try:

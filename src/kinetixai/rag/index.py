@@ -20,9 +20,9 @@ from .text import MissingExtra, TEXT_SUFFIXES, chunk, file_pages, pages_from_byt
 
 VERSION = 1
 EMBED_BATCH = 32
-MAX_INDEX_BYTES = 1024 * 1024 * 1024   # refuse to load a larger index.json
+MAX_INDEX_BYTES = 256 * 1024 * 1024    # refuse to load (or write) a larger index.json
 MAX_FILE_BYTES = 64 * 1024 * 1024      # skip larger files when indexing
-MAX_CHUNKS = 500_000                   # stop adding passages beyond this
+MAX_CHUNKS = 50_000                    # stop adding passages beyond this (keeps the index under the cap)
 SYSTEM = (
     "You answer questions about research papers using only the numbered passages provided. "
     "Cite every claim with the passage number in square brackets, like [2]. "
@@ -143,7 +143,7 @@ def _read_checked(real: Path) -> bytes:
     try:
         fd = os.open(real, flags)
     except OSError as exc:
-        raise _Skip("it changed after it was found (now a link or unreadable)") from exc
+        raise _Skip("it is a link or cannot be read") from exc
     st = os.fstat(fd)
     if not stat.S_ISREG(st.st_mode):
         os.close(fd)
@@ -206,6 +206,12 @@ def build(extra_paths: list[str] | None = None, embeddings: bool | None = None,
     for p in extra_paths or []:
         if not Path(p).expanduser().exists():
             raise RagError(f"{p} does not exist.")
+    kept = [p for p in remembered if p not in [str(Path(x).expanduser().resolve()) for x in extra_paths or []]]
+    if kept:
+        # Say which folders come from the previous index, so one this user did not
+        # build (copied in, restored from a backup) cannot add folders silently.
+        warnings.append(f"also indexing {len(kept)} folder(s) kept from the previous index: {', '.join(kept)} "
+                        "(drop them with --forget PATH or --forget-all-paths)")
     paths = list(dict.fromkeys(remembered + [str(Path(p).expanduser().resolve()) for p in extra_paths or []]))
     docs: list[dict] = []
     chunks: list[dict] = []
@@ -226,9 +232,8 @@ def build(extra_paths: list[str] | None = None, embeddings: bool | None = None,
         pdf = e.get("pdf_path")
         if pdf:
             try:
-                if Path(pdf).stat().st_size > MAX_FILE_BYTES:
-                    raise _Skip(f"it is larger than {MAX_FILE_BYTES // (1024 * 1024)} MiB")
-                pages += file_pages(Path(pdf))
+                # Same checked handle as indexed files: no symlink, regular file, size cap.
+                pages += pages_from_bytes(Path(pdf).suffix, _read_checked(Path(pdf)))
             except _Skip as exc:
                 warnings.append(f"skipped PDF for {e['key']}: {exc}")
             except MissingExtra as exc:
@@ -290,8 +295,13 @@ def build(extra_paths: list[str] | None = None, embeddings: bool | None = None,
         "docs": docs,
         "chunks": chunks,
     }
-    config.write_text_atomic(index_path(), json.dumps(data, ensure_ascii=False), private=True)
+    text = json.dumps(data, ensure_ascii=False)
+    if len(text.encode("utf-8")) > MAX_INDEX_BYTES:
+        raise RagError(f"the index would be larger than {MAX_INDEX_BYTES // (1024 * 1024)} MiB; index fewer "
+                       "folders (the previous index was kept).")
+    config.write_text_atomic(index_path(), text, private=True)
     return {
+        "kept_paths": kept,
         "documents": len(docs),
         "chunks": len(chunks),
         "embeddings": embed_model,

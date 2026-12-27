@@ -20,16 +20,30 @@
   CLI (`kx rag ask`) is unchanged for the user's own terminal.
 - Private files are checked on every read (POSIX): the index and library are
   opened without following symbolic links and refused when another OS user
-  owns them or other users can change them; 0.2.1's 0644 files are tightened
-  to 0600 (and the index directory to 0700) when the owner matches.
+  owns them (never accepted) or every user can change them. A file you own
+  that the group or others can read or write (0.2.1 wrote 0644, or 0664 under
+  umask 002) is tightened to 0600 on load; kx's data, `rag` and `pdfs`
+  directories to 0700; PDFs copied with `--copy` are written 0600.
+- **Behaviour change:** a symbolic-link `library.json` or `rag/index.json`
+  (for example from stow or chezmoi) is refused, and so is every file on a
+  drive that shows all files as writable by everyone (CIFS/SMB, WSL drvfs,
+  some FAT/exFAT mounts). The message says why and what to do (replace the
+  link with the file; keep `KX_DATA_DIR` on a local disk; or `chmod 600` a
+  file you trust). Nothing is deleted.
+- `kx rag index` lists the folders it keeps from the previous index (also as
+  `kept_paths` in `--json`), so folders from an index you did not build are
+  never added silently. Library PDFs are read like indexed files: no symbolic
+  links, 64 MiB cap.
   `kx rag index` never reuses a refused index's folders or embeddings. In
   confined answers a library passage must match an entry of the user's own
   library file. Windows has no owner check; the user profile's permissions
   are the boundary there.
 - MCP: `library_search` returns a PDF's file name, not its absolute path.
   `rag_ask` marks results `"content_trust": "untrusted"` (prompt-injection
-  warning) and refuses questions over 2000 characters. Indexing skips files
-  over 64 MiB and stops at 500,000 passages; an index over 1 GiB is refused.
+  warning), including an Ollama answer (`answer_trust`), and refuses questions
+  over 2000 characters; `library_search` results are marked untrusted too.
+  Indexing skips files over 64 MiB and stops at 50,000 passages; an index over
+  256 MiB is neither written nor loaded (the size is checked before reading).
 - The RAG index and the library file are written owner-only (0600; a new
   directory 0700). MCP tool error messages no longer include file paths or
   the home directory.

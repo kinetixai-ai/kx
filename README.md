@@ -108,13 +108,18 @@ Next release (0.2.2, unreleased; not in 0.2.1 on PyPI):
   The index and library files are written owner-only (0600).
   On Linux and macOS kx refuses an index or library file that another OS user
   owns, that others can change, or that is a symbolic link, and never reuses
-  such an index's folders or embeddings when you rebuild; older files that
-  others can only read are tightened to 0600. **Windows:** there is no owner
+  such an index's folders or embeddings when you rebuild; files you own that
+  the group or others can read or write are tightened to 0600. A symbolic-link
+  `library.json` (stow, chezmoi) and drives that show every file as writable
+  by everyone (CIFS/SMB, WSL drvfs) are refused with a message saying what to
+  do; keep `KX_DATA_DIR` on a local disk. `kx rag index` lists the folders it
+  keeps from the previous index. Limits: 50,000 passages, 256 MiB index. **Windows:** there is no owner
   check; the boundary is your user profile's permissions, so do not point
   `KX_DATA_DIR` at a shared folder there.
   **Prompt injection:** with `--private-rag` on, the agent reads text from your
   documents. A document can contain instructions aimed at the agent; results
-  are marked `"content_trust": "untrusted"`, but only index documents you trust.
+  (and any Ollama answer written from them, and `library_search` entries) are
+  marked untrusted, but only index documents you trust.
   Tool error messages do not include file paths or kx's directories.
   `library_search` stays on and returns no absolute paths (a PDF's file name
   only): it returns your library entries
