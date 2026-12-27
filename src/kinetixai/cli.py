@@ -315,6 +315,7 @@ def login(
 ) -> None:
     """Sign in with a personal API token from /account/tokens/."""
     ep = _endpoint(endpoint)
+    auth.check_store()  # a refused token file stops here: nothing is sent, nothing replaced
     if token_stdin:
         token = sys.stdin.readline().strip()
     elif os.environ.get("KX_TOKEN"):

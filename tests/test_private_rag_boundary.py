@@ -1697,3 +1697,151 @@ def test_rag_index_falls_back_to_keywords_when_embeddings_are_malformed(notes, m
     assert any("embeddings failed" in w and "keyword search only" in w for w in summary["warnings"])
     with pytest.raises(rag_index.RagError, match="without --embeddings"):
         rag_index.build(extra_paths=[str(root)], embeddings=True)
+
+
+# ── read-only review of b2cdfcd: F1-F6 ────────────────────────────────────
+
+F1_VALUES = ["https://u:pa?F1CANARY@h.example", "https://kx_F1CANARY#@host", "https://u:p/F1CANARY@h.example/x",
+             "https://u:F1CANARY#x@h.example", "u:pa?F1CANARY@host", "http://F1CANARY%2f@127.0.0.1:1"]
+
+
+@pytest.mark.parametrize("value", F1_VALUES)
+def test_userinfo_with_query_fragment_or_slash_is_never_shown(value, monkeypatch, capsys):
+    assert "F1CANARY" not in config.describe(value)
+    assert "F1CANARY" not in config.redact_url(value)
+    assert "F1CANARY" not in config.mask(f"see {value} here") or "/" in value.split("@")[0].split("://")[-1]
+    outs = []
+    for key in ("endpoint", "ollama_url"):
+        for args in (["config", "set", key, value], ["config", "set", key, value, "--json"]):
+            r = runner.invoke(cli.app, args)
+            outs.append(r.stdout + r.stderr)
+    monkeypatch.setenv("KINETIXAI_ENDPOINT", value)
+    monkeypatch.setenv("OLLAMA_HOST", value)
+    p = config.config_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps({"endpoint": value, "ollama_url": value}))
+    p.chmod(0o600) if POSIX else None
+    for args in (["config", "show", "--json"], ["doctor", "--offline", "--json"], ["whoami"]):
+        r = runner.invoke(cli.app, args)
+        outs.append(r.stdout + r.stderr)
+    outs.append(capsys.readouterr().err)
+    assert not any("F1CANARY" in o for o in outs)
+
+
+@pytest.mark.parametrize("bad", [[10 ** 400], [float("inf")], [float("nan")], [2e6], [True], ["1"], list(range(70000))])
+def test_embeddings_must_be_finite_bounded_numbers(bad):
+    from kinetixai import net
+    from kinetixai.rag import ollama
+    with pytest.raises(net.SourceError):
+        ollama._vectors([bad], 1)
+    assert ollama._vectors([[0.5, -1, 3]], 1) == [[0.5, -1.0, 3.0]]
+
+
+def test_huge_embedding_values_do_not_crash_indexing(notes, monkeypatch):
+    import httpx
+    from kinetixai.rag import ollama
+    root, _ = notes
+    monkeypatch.setattr(ollama, "models", lambda u, client=None, why=None: ["nomic-embed-text:latest"])
+    body = '{"embeddings": [[1' + "0" * 400 + ']]}'
+    huge = httpx.MockTransport(lambda r: httpx.Response(200, content=body.encode(), headers={"content-type": "application/json"}))
+    monkeypatch.setattr(ollama, "client", lambda u, timeout: httpx.Client(transport=huge))
+    summary = rag_index.build(extra_paths=[str(root)])
+    assert summary["embeddings"] is None and rag_index.index_path().is_file()
+    assert any("embeddings failed" in w for w in summary["warnings"])
+    with pytest.raises(__import__("kinetixai").net.SourceError):
+        rag_index._pack([1e308, 1e308])
+
+
+def test_oversized_ollama_answers_are_refused(monkeypatch):
+    import httpx
+    from kinetixai import net
+    from kinetixai.rag import ollama
+    monkeypatch.setattr(ollama, "MAX_RESPONSE_BYTES", 100)
+    big = httpx.MockTransport(lambda r: httpx.Response(200, json={"message": {"content": "x" * 500}}))
+    with httpx.Client(transport=big) as c, pytest.raises(net.SourceError, match="larger than"):
+        ollama.chat("http://localhost:1", "m", [], c)
+
+
+def test_a_damaged_index_gives_a_clear_error(notes):
+    root, _ = notes
+    rag_index.build(extra_paths=[str(root)], embeddings=False)
+    with pytest.raises(rag_index.RagError, match="damaged"):
+        rag_index._unpack("not base64!!")
+    with pytest.raises(rag_index.RagError, match="damaged"):
+        rag_index._unpack("QUJD")  # 3 bytes: not a whole float
+
+
+def _creds(kind):
+    from kinetixai import auth
+    p = auth.creds_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    good = json.dumps({"https://kinetixai.ai": "kx_" + "m" * 40})
+    if kind == "symlink":
+        real = p.parent / "elsewhere-creds.json"
+        real.write_text(good)
+        real.chmod(0o600)
+        p.symlink_to(real)
+    elif kind == "world-writable":
+        p.write_text(good)
+        p.chmod(0o666)
+    elif kind == "bad-json":
+        p.write_text("{not json")
+        p.chmod(0o600)
+    return p
+
+
+@pytest.mark.skipif(not POSIX, reason="POSIX modes and links")
+@pytest.mark.parametrize("kind", ["symlink", "world-writable", "bad-json", "other-owner"])
+def test_a_refused_token_file_sends_nothing_and_is_not_replaced(mock_http, monkeypatch, kind):
+    import httpx
+    seen = mock_http(lambda r: httpx.Response(200, json={"user": {"email": "r@example.org"}, "answer": "x"}))
+    monkeypatch.setenv("KX_NO_KEYRING", "1")
+    if kind == "other-owner":
+        p = _creds("bad-json")
+        p.write_text(json.dumps({"https://kinetixai.ai": "kx_" + "m" * 40}))
+        _make_foreign(monkeypatch)
+    else:
+        p = _creds(kind)
+    before = os.readlink(p) if p.is_symlink() else p.read_bytes()
+    for args, inp in ((["whoami"], None), (["ask", "q"], None), (["logout"], None),
+                      (["login", "--token-stdin"], "kx_" + "n" * 40 + "\n")):
+        res = runner.invoke(cli.app, args, input=inp)
+        assert res.exit_code != 0 and "token file" in res.stderr and "nothing was" in res.stderr, (args, res.output)
+    assert seen == []
+    assert (os.readlink(p) if p.is_symlink() else p.read_bytes()) == before
+
+
+@pytest.mark.skipif(not POSIX, reason="POSIX modes")
+def test_token_file_is_written_owner_only_and_tightened(mock_http, monkeypatch):
+    import httpx
+    from kinetixai import auth
+    mock_http(lambda r: httpx.Response(200, json={"user": {"email": "r@example.org"}}))
+    monkeypatch.setenv("KX_NO_KEYRING", "1")
+    assert runner.invoke(cli.app, ["login", "--token-stdin"], input="kx_" + "o" * 40 + "\n").exit_code == 0
+    p = auth.creds_path()
+    assert p.stat().st_mode & 0o777 == 0o600 and p.parent.stat().st_mode & 0o077 == 0 or "KX_CONFIG_DIR" in os.environ
+    p.chmod(0o644)
+    assert auth.load("https://kinetixai.ai") == "kx_" + "o" * 40 and p.stat().st_mode & 0o777 == 0o600
+
+
+@pytest.mark.skipif(not POSIX, reason="POSIX symlinks and modes")
+def test_mcp_write_refuses_links_and_never_writes_through_planted_files(tmp_path):
+    target = tmp_path / "real" / "mcp.json"
+    target.parent.mkdir()
+    target.write_text(json.dumps({"mcpServers": {"other": {"command": "x", "env": {"API_KEY": "SECRETW"}}}}))
+    target.chmod(0o600)
+    link = tmp_path / "mcp.json"
+    link.symlink_to(target)
+    res = runner.invoke(cli.app, ["mcp", "--config", "cursor", "--write", "--file", str(link)])
+    assert res.exit_code == 1 and "symbolic link" in res.stderr and link.is_symlink()
+    # planted .tmp and .bak links: removed, never written through
+    victim = tmp_path / "victim.txt"
+    victim.write_text("untouched")
+    (target.parent / "mcp.json.tmp").symlink_to(victim)
+    (target.parent / "mcp.json.bak").symlink_to(victim)
+    res = runner.invoke(cli.app, ["mcp", "--config", "cursor", "--write", "--file", str(target)])
+    assert res.exit_code == 0, res.output
+    assert victim.read_text() == "untouched"
+    bak = target.parent / "mcp.json.bak"
+    assert not bak.is_symlink() and "SECRETW" in bak.read_text() and bak.stat().st_mode & 0o777 == 0o600
+    assert target.stat().st_mode & 0o777 == 0o600 and "kinetixai" in target.read_text()

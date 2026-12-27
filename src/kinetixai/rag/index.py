@@ -39,13 +39,21 @@ def index_path() -> Path:
 
 
 def _pack(vec: list[float]) -> str:
-    n = math.sqrt(sum(x * x for x in vec)) or 1.0
-    return base64.b64encode(array("f", [x / n for x in vec]).tobytes()).decode("ascii")
+    try:
+        n = math.sqrt(sum(x * x for x in vec)) or 1.0
+        if not math.isfinite(n):
+            raise OverflowError("not finite")
+        return base64.b64encode(array("f", [x / n for x in vec]).tobytes()).decode("ascii")
+    except (OverflowError, ValueError, TypeError):
+        raise net.SourceError("Ollama", "the server returned an embedding kx cannot store.")
 
 
 def _unpack(s: str) -> array:
     a = array("f")
-    a.frombytes(base64.b64decode(s))
+    try:
+        a.frombytes(base64.b64decode(s, validate=True))
+    except (ValueError, TypeError):  # binascii.Error is a ValueError; odd length too
+        raise RagError("the index is damaged (a stored embedding cannot be read). Rebuild it: kx rag index")
     return a
 
 
@@ -408,8 +416,11 @@ def retrieve(question: str, k: int = 5, idx: dict | None = None, use_embeddings:
             try:
                 with ollama.client(cfg["ollama_url"], httpx.Timeout(60.0, connect=5.0)) as cl:
                     q = ollama.embed(cfg["ollama_url"], idx["embed_model"], [question], cl)[0]
-                n = math.sqrt(sum(x * x for x in q)) or 1.0
-                q = [x / n for x in q]
+                try:
+                    n = math.sqrt(sum(x * x for x in q)) or 1.0
+                    q = [x / n for x in q]
+                except (OverflowError, ValueError, TypeError):
+                    raise net.SourceError("Ollama", "the query embedding could not be used.")
                 sims = []
                 for i, c in enumerate(chunks):
                     if c.get("v"):

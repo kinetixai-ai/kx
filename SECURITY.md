@@ -19,6 +19,11 @@ What kx does to keep you safe:
 - Agent requests never send document text to a non-local Ollama unless you set
   `allow_remote_ollama` to true.
 - On Linux and macOS, kx refuses a library, RAG index or settings file owned by another
-  OS user, writable by others, or that is a symbolic link. On Windows there is
-  no owner check: keep `KX_DATA_DIR` inside your own user profile.
+  OS user, writable by others, or that is a symbolic link; the same holds for
+  the token file (`credentials.json`). On Windows there is no owner check and
+  symbolic links are followed: keep `KX_DATA_DIR` and `KX_CONFIG_DIR` inside
+  your own user profile.
+- `kx mcp --config <client> --write` refuses a client config that is a
+  symbolic link (it would replace the link with a file); pass `--file` with
+  the real path. Its temporary file and `.bak` copy are created owner-only.
 - Release files on GitHub come with `SHA256SUMS`.

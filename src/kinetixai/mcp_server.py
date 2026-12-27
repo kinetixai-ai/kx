@@ -448,6 +448,20 @@ def default_config_file(client: str) -> Path | None:
     return None
 
 
+def _write_new(path: Path, data: bytes) -> None:
+    """Write a fresh file: an old file or a link at `path` is removed first, and the
+    new one is created owner-only with O_EXCL, so nothing else can be written
+    through it and other servers' settings are never readable in between."""
+    try:
+        os.unlink(path)
+    except FileNotFoundError:
+        pass
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(path, flags, 0o600)
+    with os.fdopen(fd, "wb") as fh:
+        fh.write(data)
+
+
 def write_config(client: str, file: Path | str | None = None, cmd: str | None = None,
                  private_rag: bool = False, library_search: bool = False) -> dict:
     """Add (or update) only the kinetixai entry under mcpServers in a JSON
@@ -462,6 +476,10 @@ def write_config(client: str, file: Path | str | None = None, cmd: str | None = 
     if path is None:
         raise ValueError(f"{CLIENTS[client]} has no standard config file; pass --file PATH.")
     entry = json.loads(snip["snippet"])["mcpServers"][SERVER_NAME]
+    if path.is_symlink():
+        # os.replace would turn the link into a regular file (dotfile managers keep links here).
+        raise ConfigWriteError(f"{path} is a symbolic link; kx will not replace it. To update the file it "
+                               f"points to, run again with --file {path.resolve()}.")
     existed = path.exists()
     data: dict = {}
     original = ""
@@ -489,11 +507,12 @@ def write_config(client: str, file: Path | str | None = None, cmd: str | None = 
         path.parent.mkdir(parents=True, exist_ok=True)
         if existed:
             backup = path.with_name(path.name + ".bak")
-            shutil.copy2(path, backup)
+            _write_new(backup, original.encode("utf-8"))  # never through a planted link
+            shutil.copymode(path, backup)
         tmp = path.with_name(path.name + ".tmp")
-        tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        _write_new(tmp, (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
         if existed:
-            shutil.copymode(path, tmp)
+            shutil.copymode(path, tmp)  # the client's own mode, set before the file is visible
         os.replace(tmp, path)
     return {"client": client, "file": str(path), "created": not existed, "changed": changed,
             "backup": str(backup) if backup else None, "servers": sorted(servers), "entry": merged}

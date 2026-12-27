@@ -63,9 +63,9 @@ def refusal() -> str | None:
 
 
 # user:password (or a token) before a host, in a URL with a scheme ...
-_USERINFO_SCHEME = re.compile(r"(?P<pre>\b[a-zA-Z][a-zA-Z0-9+.\-]*://)[^\s/?#'\"<>]+@(?=[^\s@/?#'\"<>]+)")
+_USERINFO_SCHEME = re.compile(r"(?P<pre>\b[a-zA-Z][a-zA-Z0-9+.\-]*://)[^\s/'\"<>]+@(?=[^\s@/?#'\"<>]+)")
 # ... or without one ("u:pw@host"): needs a ':' before the '@', so plain e-mail addresses are left alone
-_USERINFO_BARE = re.compile(r"(?<![^\s'\"(<\[{=,])[^\s/?#'\"<>@:]+:[^\s/?#'\"<>]+@(?=[A-Za-z0-9\[])")
+_USERINFO_BARE = re.compile(r"(?<![^\s'\"(<\[{=,])[^\s/?#'\"<>@:]+:[^\s/'\"<>]+@(?=[A-Za-z0-9\[])")
 
 
 def mask(text: str) -> str:
@@ -85,25 +85,28 @@ def describe(value) -> str:
     scheme, sep, rest = v.partition("://")
     if not sep:
         scheme, rest = "", v
+    # Everything up to the LAST '@' anywhere may be user info: a password can hold
+    # '?', '#' or '/', so do this before looking for a query or fragment.
+    if "@" in rest:
+        rest = "***@" + rest.rsplit("@", 1)[1]
     cut = re.search(r"[?#]", rest)
     if cut:
-        rest = rest[:cut.start()] + rest[cut.start()] + "***"
-    authority, slash, path = rest.partition("/")
-    if "@" in authority:
-        authority = "***@" + authority.rsplit("@", 1)[1]
-    elif "@" in path:  # unusual: treat anything with '@' as possibly secret
-        authority, slash, path = "***@" + rest.rsplit("@", 1)[1], "", ""
-    return (scheme + sep) + authority + slash + path
+        rest = rest[:cut.start() + 1] + "***"
+    return (scheme + sep) + rest
 
 
 def redact_url(url):
     """A URL with any password replaced by ***, for display."""
     if not isinstance(url, str) or "@" not in url:
         return url
+    if any(c in url for c in "?#\\") or url.count("@") > 1:
+        return describe(url)  # urlsplit would cut user info at '?' or '#': mask everything before the last '@'
     try:
         p = urlsplit(url)
         if p.password is None and p.username is None:
-            return url
+            # '@' present but not seen as user info (a '/' inside the password moves the
+            # authority's end): mask everything before the last '@' rather than show it.
+            return describe(url)
         host = p.hostname or ""
         if ":" in host:
             host = f"[{host}]"

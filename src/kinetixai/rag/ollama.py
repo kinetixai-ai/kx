@@ -1,6 +1,8 @@
 """Minimal Ollama client (http://localhost:11434): list models, embed, chat."""
 from __future__ import annotations
 
+import math
+
 from urllib.parse import urlparse
 
 import httpx
@@ -62,6 +64,8 @@ def _json(r: httpx.Response) -> dict:
     SourceError with a plain message, never a ValueError."""
     if 300 <= r.status_code < 400:
         raise net.SourceError(SOURCE, REDIRECTED[len("Ollama "):])
+    if len(r.content) > MAX_RESPONSE_BYTES:
+        raise net.SourceError(SOURCE, f"the answer is larger than {MAX_RESPONSE_BYTES // (1024 * 1024)} MiB.")
     try:
         data = r.json()
     except ValueError:
@@ -86,14 +90,29 @@ def embed(url: str, model: str, texts: list[str], client: httpx.Client) -> list[
     return out
 
 
+MAX_VECTOR_VALUE = 1e6      # real embeddings are small; anything larger is not one
+MAX_VECTOR_DIM = 65536
+MAX_RESPONSE_BYTES = 64 * 1024 * 1024
+
+
+def _number(x) -> bool:
+    if isinstance(x, bool) or not isinstance(x, (int, float)):
+        return False
+    try:
+        f = float(x)  # 10**400 raises OverflowError here
+    except (OverflowError, ValueError):
+        return False
+    return math.isfinite(f) and abs(f) <= MAX_VECTOR_VALUE
+
+
 def _vectors(value, want: int) -> list[list[float]]:
-    """Exactly `want` non-empty lists of numbers, or a SourceError."""
+    """Exactly `want` non-empty lists of finite, bounded numbers, or a SourceError."""
     ok = (isinstance(value, list) and len(value) == want and all(
-        isinstance(v, list) and v and all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in v)
+        isinstance(v, list) and 0 < len(v) <= MAX_VECTOR_DIM and all(_number(x) for x in v)
         for v in value))
     if not ok:
         raise net.SourceError(SOURCE, "the server returned embeddings in an unexpected shape.")
-    return value
+    return [[float(x) for x in v] for v in value]
 
 
 def chat(url: str, model: str, messages: list[dict], client: httpx.Client) -> str:

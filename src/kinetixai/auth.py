@@ -16,10 +16,10 @@ from __future__ import annotations
 import json
 import os
 import re
-import stat
 from pathlib import Path
 
 from . import config
+from .api import ApiError
 
 SERVICE = "kinetixai"
 TOKEN_RE = re.compile(r"^kx_[A-Za-z0-9_-]{20,128}$")
@@ -50,25 +50,43 @@ def _keyring():
     return keyring
 
 
+MAX_CREDENTIALS_BYTES = 1024 * 1024
+
+
+class CredentialsRefused(ApiError):
+    """The token file is not trusted: nothing is sent and it is not overwritten."""
+
+
 def _read_file() -> dict:
+    """The token file, through the same checks as kx's other private files
+    (config.read_private_bytes: no symbolic link, this OS user's, not writable
+    by others; tightened to 0600). A refused file raises, so nothing is sent
+    with a token kx cannot trust and the file is never overwritten."""
     p = creds_path()
     try:
-        return json.loads(p.read_text(encoding="utf-8")) if p.is_file() else {}
-    except (OSError, ValueError):
+        raw = config.read_private_bytes(p, MAX_CREDENTIALS_BYTES)
+    except config.UnsafeFile as exc:
+        raise CredentialsRefused(f"the token file {exc}. kx will not use or replace it, and nothing was "
+                                   "sent. Fix or remove it (in kx's config directory), then run `kx login`.")
+    if raw is None:
         return {}
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except ValueError:
+        raise CredentialsRefused("the token file is not valid JSON. kx will not use or replace it, and "
+                                   "nothing was sent. Remove it (in kx's config directory), then run `kx login`.")
+    return data if isinstance(data, dict) else {}
 
 
 def _write_file(data: dict) -> None:
-    p = creds_path()
-    p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_name(p.name + ".tmp")
-    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0)
-    fd = os.open(tmp, flags, 0o600)  # owner-only from the first byte on POSIX
-    with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        json.dump(data, fh, indent=2)
-    if os.name != "nt":
-        os.chmod(tmp, stat.S_IRUSR | stat.S_IWUSR)
-    os.replace(tmp, p)
+    # Owner-only from the first byte, a fresh temp file (O_EXCL), then os.replace.
+    config.write_text_atomic(creds_path(), json.dumps(data, indent=2), private=True)
+
+
+def check_store() -> None:
+    """Raise CredentialsRefused now if the token would go to a file kx refuses."""
+    if _keyring() is None:
+        _read_file()
 
 
 def store_name() -> str:

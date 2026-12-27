@@ -93,6 +93,17 @@
 - API errors whose body is not a JSON object are clean errors; a failed query
   embedding adds a note that keyword search was used; warnings name "kx's
   settings file (config.json)" rather than its full path.
+- The token file (`credentials.json`) is read and written like kx's other
+  private files: no symbolic links, this OS user's only, 0600 (POSIX). A
+  refused token file stops login/whoami/ask/logout with a message, sends
+  nothing and is never overwritten.
+- `kx mcp --config <client> --write` refuses a symlinked client config, and
+  creates its temporary file and `.bak` owner-only with O_EXCL (a planted
+  `.tmp` or `.bak` link is removed, not written through).
+- Embeddings must be finite numbers within ±1e6 (a huge value no longer
+  crashes `rag index`); Ollama answers over 64 MiB are refused; a damaged
+  index gives a clear "rebuild it" error. Masking finds user info up to the
+  last '@' even when a password contains '?', '#' or '/'.
 - A rejected URL setting or environment value is never echoed: messages say
   "the value given" with a masked form (`***@host`, `?***`). Masking covers
   scheme-less values (`u:pw@host`) and passwords containing `@` (hidden up to

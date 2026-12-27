@@ -105,6 +105,9 @@ Next release (0.2.2, unreleased; not in 0.2.1 on PyPI):
 - **`rag_ask` is off unless you opt in.** Its answers carry passages from your
   own indexed documents (your library's PDFs and any `--path` folder) to the
   agent, and so to whatever model the agent uses, which may be a cloud model.
+  Your library entries are indexed too, so with `--private-rag` alone its
+  answers can include their titles, abstracts and PDF file names (but not
+  `library_search`, which needs `--library-search`).
   Start the server with `kx mcp --private-rag` to allow it, or generate a
   config that does: `kx mcp --config <client> --private-rag [--write]`.
   Without the flag `rag_ask` is not offered to the agent at all (not in
@@ -126,8 +129,9 @@ Next release (0.2.2, unreleased; not in 0.2.1 on PyPI):
   prints a notice whenever it tightens a file or folder. `kx rag index` lists the cached
   embeddings it reuses (`--forget-all-paths` starts clean) and the folders it
   keeps from the previous index. Limits: 50,000 passages, 256 MiB index. **Windows:** there is no owner
-  check; the boundary is your user profile's permissions, so do not point
-  `KX_DATA_DIR` at a shared folder there.
+  check and symbolic links are followed; the boundary is your user profile's
+  permissions, so do not point `KX_DATA_DIR` or `KX_CONFIG_DIR` at a shared
+  folder there.
   **Prompt injection:** with `--private-rag` on, the agent reads text from your
   documents. A document can contain instructions aimed at the agent; results
   (and any Ollama answer written from them, and `library_search` entries) are

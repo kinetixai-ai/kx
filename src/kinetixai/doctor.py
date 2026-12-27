@@ -41,6 +41,14 @@ def _probe(name: str, url: str, c: httpx.Client) -> dict:
         return {"name": name, "url": config.redact_url(url), "ok": False, "status": None, "error": exc.__class__.__name__}
 
 
+def _auth_check(endpoint: str) -> dict:
+    try:
+        src = auth.source(endpoint)
+    except auth.CredentialsRefused as exc:
+        return {"signed_in_token": False, "token_source": None, "store": auth.store_name(), "error": str(exc)}
+    return {"signed_in_token": src is not None, "token_source": src, "store": auth.store_name()}
+
+
 def run(offline: bool = False) -> dict:
     cfg = config.load()
     endpoint = cfg["endpoint"].rstrip("/")
@@ -58,8 +66,7 @@ def run(offline: bool = False) -> dict:
             "kx": shutil.which("kx"),
         },
         "endpoint": config.redact_url(endpoint),
-        "auth": {"signed_in_token": auth.source(endpoint) is not None, "token_source": auth.source(endpoint),
-                 "store": auth.store_name()},
+        "auth": _auth_check(endpoint),
         "library": {"papers": None},
         "extras": {},
         "ollama": {},
