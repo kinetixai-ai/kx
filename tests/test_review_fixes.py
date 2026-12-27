@@ -144,8 +144,9 @@ def test_mcp_tools_never_raise(monkeypatch):
 def test_mcp_get_paper_offline_is_a_clean_result():
     """A real stdio session with networking forced to fail."""
     pytest.importorskip("mcp")
-    env = dict(os.environ, HTTPS_PROXY="http://127.0.0.1:9", HTTP_PROXY="http://127.0.0.1:9",
-               ALL_PROXY="", NO_PROXY="", no_proxy="")
+    from conftest import clean_env
+    dead = "http://127.0.0.1:9"
+    env = clean_env(HTTPS_PROXY=dead, HTTP_PROXY=dead, https_proxy=dead, http_proxy=dead)
     proc = subprocess.Popen([sys.executable, "-m", "kinetixai", "mcp"], stdin=subprocess.PIPE,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", env=env)
 

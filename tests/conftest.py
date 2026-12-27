@@ -12,6 +12,19 @@ import pytest
 from kinetixai import net
 from kinetixai.rag import ollama
 
+# Proxy settings from the machine running the tests must not leak in: httpx
+# and urllib read both spellings, and lower case wins over upper case.
+PROXY_VARS = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
+              "http_proxy", "https_proxy", "all_proxy", "no_proxy")
+
+
+def clean_env(**overrides) -> dict:
+    """os.environ without proxy variables, plus overrides: for subprocesses."""
+    import os
+    env = {k: v for k, v in os.environ.items() if k not in PROXY_VARS}
+    env.update(overrides)
+    return env
+
 
 @pytest.fixture(autouse=True)
 def isolated(tmp_path, monkeypatch):
@@ -19,7 +32,7 @@ def isolated(tmp_path, monkeypatch):
     monkeypatch.setenv("KX_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("KX_NO_KEYRING", "1")
     for var in ("KX_TOKEN", "KINETIXAI_ENDPOINT", "OLLAMA_HOST", "GITHUB_TOKEN", "GH_TOKEN",
-                "HF_TOKEN", "HUGGING_FACE_HUB_TOKEN"):
+                "HF_TOKEN", "HUGGING_FACE_HUB_TOKEN", *PROXY_VARS):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setattr(net, "_sleep", lambda s: None)
     monkeypatch.setattr(ollama, "models", lambda url, client=None: None)

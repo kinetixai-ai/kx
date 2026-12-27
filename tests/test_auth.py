@@ -12,7 +12,7 @@ from kinetixai.api import ApiError, KinetixApi
 
 runner = CliRunner()
 TOKEN = "kx_" + "A" * 43
-USER = {"id": "u1", "email": "rohit@example.com", "name": "Rohit", "plan": "free",
+USER = {"id": "u1", "email": "researcher@example.com", "name": "Researcher", "plan": "free",
         "access": {"label": "Free early access"}}
 
 
@@ -98,7 +98,7 @@ def test_login_whoami_ask_logout_flow(mock_http):
     assert TOKEN not in res.stdout and TOKEN not in res.stderr  # never printed
 
     res = runner.invoke(cli.app, ["whoami"])
-    assert res.exit_code == 0 and "rohit@example.com" in res.stdout and TOKEN not in res.stdout
+    assert res.exit_code == 0 and "researcher@example.com" in res.stdout and TOKEN not in res.stdout
 
     res = runner.invoke(cli.app, ["ask", "what is lora", "--json"])
     assert json.loads(res.stdout)["grounded"] is True
@@ -125,7 +125,7 @@ def test_login_from_env(monkeypatch, mock_http):
     mock_http(api_router({}))
     monkeypatch.setenv("KX_TOKEN", TOKEN)
     res = runner.invoke(cli.app, ["login"])
-    assert res.exit_code == 0 and "rohit@example.com" in res.stdout
+    assert res.exit_code == 0 and "researcher@example.com" in res.stdout
 
 
 def test_whoami_with_revoked_token(mock_http):

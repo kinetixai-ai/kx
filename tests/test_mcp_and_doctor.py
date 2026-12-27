@@ -67,8 +67,8 @@ def test_stdio_handshake_list_and_call(tmp_path):
     """A real MCP session against `python -m kinetixai mcp` (offline tool only)."""
     pytest.importorskip("mcp")
     assert runner.invoke(cli.app, ["library", "add", "--from-file", str(FIXTURE)]).exit_code == 0
-    import os
-    env = dict(os.environ)
+    from conftest import clean_env
+    env = clean_env()
     proc = subprocess.Popen([sys.executable, "-m", "kinetixai", "mcp"], stdin=subprocess.PIPE,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", env=env)
     try:
