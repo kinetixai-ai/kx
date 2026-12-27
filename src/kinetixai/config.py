@@ -13,8 +13,10 @@ keeping a project-specific library).
 """
 from __future__ import annotations
 
+import errno
 import json
 import os
+import stat
 import sys
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -159,6 +161,84 @@ def set_value(key: str, value) -> Path:
     stored = _stored()
     stored[key] = value
     return save(stored)
+
+
+class UnsafeFile(Exception):
+    """A private kx file (library, RAG index) that kx will not trust. The
+    message says why and never contains the path."""
+
+
+def _private_group(gid: int) -> bool:
+    """POSIX user-private group (umask 002 systems): the group is named after
+    the user and has no other members, so group-write grants nobody else."""
+    try:
+        import grp
+        import pwd
+        g, me = grp.getgrgid(gid), pwd.getpwuid(os.getuid()).pw_name
+    except (ImportError, KeyError, OSError):
+        return False
+    return g.gr_name == me and set(g.gr_mem) <= {me}
+
+
+def read_private_bytes(path: Path, limit: int, follow: bool = False) -> bytes | None:
+    """Read a file kx treats as private, through one handle, or refuse.
+
+    None when it does not exist. Raises UnsafeFile when it is a symbolic link
+    (unless follow), not a regular file, too large, unreadable, or (POSIX)
+    owned by another OS user or writable by other users. An owned file that
+    others can read is tightened to 0600 (files written by kx 0.2.1).
+    Windows has no owner check here: the user profile's ACLs are the boundary.
+    """
+    nofollow = 0 if follow else getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(path, os.O_RDONLY | nofollow | getattr(os, "O_BINARY", 0))
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        if nofollow and exc.errno == errno.ELOOP:
+            raise UnsafeFile("is a symbolic link")
+        raise UnsafeFile(f"could not be opened ({exc.strerror or exc.__class__.__name__})")
+    try:
+        st = os.fstat(fd)
+    except OSError as exc:
+        os.close(fd)
+        raise UnsafeFile(f"could not be checked ({exc.strerror or exc.__class__.__name__})")
+    if not stat.S_ISREG(st.st_mode):
+        os.close(fd)
+        raise UnsafeFile("is not a regular file")
+    with os.fdopen(fd, "rb") as fh:
+        getuid = getattr(os, "getuid", None)
+        if getuid is not None:
+            if st.st_uid != getuid():
+                raise UnsafeFile("belongs to another OS user")
+            if st.st_mode & 0o002 or (st.st_mode & 0o020 and not _private_group(st.st_gid)):
+                raise UnsafeFile("can be changed by other OS users")
+            if st.st_mode & 0o077:
+                try:
+                    os.fchmod(fh.fileno(), 0o600)
+                except OSError:
+                    pass
+        if st.st_size > limit:
+            raise UnsafeFile(f"is larger than {limit // (1024 * 1024)} MiB")
+        try:
+            data = fh.read(limit + 1)
+        except OSError as exc:
+            raise UnsafeFile(f"could not be read ({exc.strerror or exc.__class__.__name__})")
+    if len(data) > limit:
+        raise UnsafeFile(f"is larger than {limit // (1024 * 1024)} MiB")
+    return data
+
+
+def tighten_dir(path: Path) -> None:
+    """POSIX: make a kx-owned private directory 0700 (0.2.1 left 0755)."""
+    if not hasattr(os, "getuid"):
+        return
+    try:
+        st = os.lstat(path)
+        if stat.S_ISDIR(st.st_mode) and st.st_uid == os.getuid() and st.st_mode & 0o077:
+            os.chmod(path, 0o700)
+    except OSError:
+        pass
 
 
 def write_text_atomic(path: Path, text: str, private: bool = False) -> None:

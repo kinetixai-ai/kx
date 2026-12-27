@@ -18,6 +18,7 @@ from . import config
 from .models import Paper
 
 VERSION = 1
+MAX_LIBRARY_BYTES = 64 * 1024 * 1024
 
 
 def library_path() -> Path:
@@ -63,12 +64,18 @@ def key_for(p: Paper, file: Path | None = None) -> str:
 
 def load() -> list[dict]:
     path = library_path()
-    if not path.is_file():
+    try:
+        raw = config.read_private_bytes(path, MAX_LIBRARY_BYTES)
+    except config.UnsafeFile as exc:
+        # No path in the message: it can reach an agent over MCP.
+        raise LibraryError(f"the library file {exc}, so kx will not use it. "
+                           "Move it out of kx's data directory to start a new library.")
+    if raw is None:
         return []
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
-        raise LibraryError(f"could not read {path} ({exc.__class__.__name__}). Fix or move the file.")
+        data = json.loads(raw.decode("utf-8"))
+    except ValueError as exc:
+        raise LibraryError(f"could not read the library file ({exc.__class__.__name__}). Fix or move it.")
     items = data.get("papers") if isinstance(data, dict) else data
     return [i for i in (items or []) if isinstance(i, dict) and i.get("key")]
 

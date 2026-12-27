@@ -105,8 +105,19 @@ Next release (0.2.2, unreleased; not in 0.2.1 on PyPI):
   user owns it), only with passages from your library or from files that
   still resolve inside a folder you indexed (links that point outside are not
   indexed), and it shows paths relative to that folder, not absolute ones.
-  The index and library files are written owner-only (0600). Tool error
-  messages do not include file paths. `library_search` stays on: it returns your library entries
+  The index and library files are written owner-only (0600).
+  On Linux and macOS kx refuses an index or library file that another OS user
+  owns, that others can change, or that is a symbolic link, and never reuses
+  such an index's folders or embeddings when you rebuild; older files that
+  others can only read are tightened to 0600. **Windows:** there is no owner
+  check; the boundary is your user profile's permissions, so do not point
+  `KX_DATA_DIR` at a shared folder there.
+  **Prompt injection:** with `--private-rag` on, the agent reads text from your
+  documents. A document can contain instructions aimed at the agent; results
+  are marked `"content_trust": "untrusted"`, but only index documents you trust.
+  Tool error messages do not include file paths or kx's directories.
+  `library_search` stays on and returns no absolute paths (a PDF's file name
+  only): it returns your library entries
   (title, authors, abstract, tags and the local PDF path, if any).
 - **Failures are MCP tool errors.** When every source a tool asked failed
   (network, proxy, provider down) or an argument is invalid, the result has

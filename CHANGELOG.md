@@ -18,6 +18,18 @@
   indexed folder or file, and with relative paths instead of absolute ones.
   `kx rag index` skips files that link outside the folder being indexed. The
   CLI (`kx rag ask`) is unchanged for the user's own terminal.
+- Private files are checked on every read (POSIX): the index and library are
+  opened without following symbolic links and refused when another OS user
+  owns them or other users can change them; 0.2.1's 0644 files are tightened
+  to 0600 (and the index directory to 0700) when the owner matches.
+  `kx rag index` never reuses a refused index's folders or embeddings. In
+  confined answers a library passage must match an entry of the user's own
+  library file. Windows has no owner check; the user profile's permissions
+  are the boundary there.
+- MCP: `library_search` returns a PDF's file name, not its absolute path.
+  `rag_ask` marks results `"content_trust": "untrusted"` (prompt-injection
+  warning) and refuses questions over 2000 characters. Indexing skips files
+  over 64 MiB and stops at 500,000 passages; an index over 1 GiB is refused.
 - The RAG index and the library file are written owner-only (0600; a new
   directory 0700). MCP tool error messages no longer include file paths or
   the home directory.

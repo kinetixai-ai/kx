@@ -6,6 +6,7 @@ import hashlib
 import json
 import math
 import os
+import stat
 from array import array
 from datetime import datetime, timezone
 from pathlib import Path
@@ -15,10 +16,13 @@ import httpx
 from .. import config, library, net
 from . import ollama
 from .bm25 import BM25
-from .text import MissingExtra, TEXT_SUFFIXES, chunk, file_pages, tokens
+from .text import MissingExtra, TEXT_SUFFIXES, chunk, file_pages, pages_from_bytes, tokens
 
 VERSION = 1
 EMBED_BATCH = 32
+MAX_INDEX_BYTES = 1024 * 1024 * 1024   # refuse to load a larger index.json
+MAX_FILE_BYTES = 64 * 1024 * 1024      # skip larger files when indexing
+MAX_CHUNKS = 500_000                   # stop adding passages beyond this
 SYSTEM = (
     "You answer questions about research papers using only the numbered passages provided. "
     "Cite every claim with the passage number in square brackets, like [2]. "
@@ -49,29 +53,39 @@ def _hash(text: str) -> str:
     return hashlib.sha1(text.encode("utf-8")).hexdigest()
 
 
-def _owned_by_someone_else(p: Path) -> bool:
-    """POSIX: the index belongs to another OS user (a shared or redirected
-    KX_DATA_DIR). Windows has no getuid; the profile's ACLs apply there."""
-    getuid = getattr(os, "getuid", None)
-    if getuid is None:
-        return False
+def _refused(reason: str) -> str:
+    # No path: the message can reach an agent. Do not suggest a plain
+    # `kx rag index` as the fix as if it repaired this index: build() never
+    # reuses a refused index's folders or embeddings, but say so plainly.
+    return (f"the RAG index {reason}, so kx will not use it. Move it out of kx's data directory, "
+            "then build your own: kx rag index --path <your folder> (nothing from the old index is reused).")
+
+
+def _read_index() -> tuple[dict | None, str | None]:
+    """(index, refusal reason). Read through one handle with no symlink
+    following; on POSIX only an index this OS user owns and others cannot
+    change is used (config.read_private_bytes)."""
+    p = index_path()
     try:
-        return p.stat().st_uid != getuid()
-    except OSError:
-        return False
+        raw = config.read_private_bytes(p, MAX_INDEX_BYTES)
+    except config.UnsafeFile as exc:
+        return None, str(exc)
+    if raw is None:
+        return None, None
+    config.tighten_dir(p.parent)
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except ValueError:
+        return None, None
+    return (data if isinstance(data, dict) else None), None
 
 
 def load_index(strict: bool = False) -> dict | None:
-    p = index_path()
-    if not p.is_file():
-        return None
-    if strict and _owned_by_someone_else(p):
-        raise RagError("the index belongs to another OS user; kx only answers from your own. "
-                       "Rebuild it with `kx rag index`.")
-    try:
-        return json.loads(p.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
+    """strict: raise RagError when the index is refused; otherwise None."""
+    idx, reason = _read_index()
+    if reason and strict:
+        raise RagError(_refused(reason))
+    return idx
 
 
 def _hidden(path: Path, root: Path) -> bool:
@@ -87,14 +101,21 @@ def _inside(path: Path, root: Path) -> bool:
     return path == root or path.is_relative_to(root)
 
 
-def _allowed(doc: dict, roots: list[Path]) -> str | None | bool:
+def _allowed(doc: dict, roots: list[Path], lib: dict[str, str | None] | None = None) -> str | None | bool:
     """For confined (agent) answers: False when the passage must not be
-    returned; otherwise the path to show, never an absolute one. Library
-    entries were added by the user; files must still resolve inside a
-    folder (or be a file) the user indexed, so a symlink swapped in after
-    indexing, or an edited index, cannot point it at other files."""
+    returned; otherwise the path to show, never an absolute one.
+
+    A library doc must be an entry of the user's own library file (lib:
+    key -> pdf_path, from an owner-checked library.json) with the same PDF
+    path, so an edited index cannot pass other text off as a library entry.
+    Files must still resolve inside a folder (or be a file) the user
+    indexed, so a symlink swapped in after indexing, or an edited index,
+    cannot point it at other files."""
     kind, path = doc.get("kind"), doc.get("path")
     if kind == "library":
+        key = doc.get("key")
+        if lib is None or key not in lib or (lib[key] or None) != (path or None):
+            return False
         return Path(path).name if path else None
     if kind != "file" or not path:
         return False
@@ -110,8 +131,35 @@ def _allowed(doc: dict, roots: list[Path]) -> str | None | bool:
     return False
 
 
-def _scan(paths: list[str], warnings: list[str]) -> list[Path]:
-    files: list[Path] = []
+class _Skip(Exception):
+    pass
+
+
+def _read_checked(real: Path) -> bytes:
+    """Read the file that _scan checked, through one handle: no symlink
+    following on the last component (where the OS has O_NOFOLLOW), a regular
+    file, at most MAX_FILE_BYTES. The user's files are only read, never chmod-ed."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    try:
+        fd = os.open(real, flags)
+    except OSError as exc:
+        raise _Skip("it changed after it was found (now a link or unreadable)") from exc
+    st = os.fstat(fd)
+    if not stat.S_ISREG(st.st_mode):
+        os.close(fd)
+        raise _Skip("it is not a regular file")
+    with os.fdopen(fd, "rb") as fh:
+        if st.st_size > MAX_FILE_BYTES:
+            raise _Skip(f"it is larger than {MAX_FILE_BYTES // (1024 * 1024)} MiB")
+        data = fh.read(MAX_FILE_BYTES + 1)
+    if len(data) > MAX_FILE_BYTES:
+        raise _Skip(f"it is larger than {MAX_FILE_BYTES // (1024 * 1024)} MiB")
+    return data
+
+
+def _scan(paths: list[str], warnings: list[str]) -> list[tuple[Path, Path]]:
+    """[(file as found, its real path)] for every indexable file."""
+    files: list[tuple[Path, Path]] = []
     wanted = TEXT_SUFFIXES | {".pdf"}
     for raw in paths:
         p = Path(raw).expanduser()
@@ -120,12 +168,13 @@ def _scan(paths: list[str], warnings: list[str]) -> list[Path]:
             for f in sorted(p.rglob("*")):
                 if not (f.is_file() and f.suffix.lower() in wanted and not _hidden(f, p)):
                     continue
-                if not _inside(f.resolve(), root):
+                real = f.resolve()
+                if not _inside(real, root):
                     warnings.append(f"skipped {f.name}: it links outside the indexed folder")
                     continue
-                files.append(f)
+                files.append((f, real))
         elif p.is_file():
-            files.append(p)
+            files.append((p, p.resolve()))
         else:
             warnings.append(f"{p} no longer exists; skipped (forget it with: kx rag index --forget \"{p}\")")
     return files
@@ -139,8 +188,12 @@ def build(extra_paths: list[str] | None = None, embeddings: bool | None = None,
     Returns a summary dict.
     """
     cfg = config.load()
-    old = load_index() or {}
     warnings: list[str] = []
+    old, refused = _read_index()
+    if refused:
+        # Never inherit a foreign or tampered index: not its folders, not its embeddings.
+        warnings.append(f"the previous RAG index {refused}; it was ignored and nothing from it was reused.")
+    old = old or {}
     remembered = [] if forget_all else list(old.get("paths") or [])
     for f in forget or []:
         target = str(Path(f).expanduser().resolve())
@@ -162,6 +215,9 @@ def build(extra_paths: list[str] | None = None, embeddings: bool | None = None,
         docs.append(doc)
         for page, text in pages:
             for piece in chunk(text):
+                if len(chunks) >= MAX_CHUNKS:
+                    warnings.append(f"stopped at {MAX_CHUNKS} passages; the rest was not indexed")
+                    return
                 chunks.append({"doc": di, "page": page, "text": piece})
 
     for e in library.load():
@@ -170,16 +226,23 @@ def build(extra_paths: list[str] | None = None, embeddings: bool | None = None,
         pdf = e.get("pdf_path")
         if pdf:
             try:
+                if Path(pdf).stat().st_size > MAX_FILE_BYTES:
+                    raise _Skip(f"it is larger than {MAX_FILE_BYTES // (1024 * 1024)} MiB")
                 pages += file_pages(Path(pdf))
+            except _Skip as exc:
+                warnings.append(f"skipped PDF for {e['key']}: {exc}")
             except MissingExtra as exc:
                 warnings.append(str(exc))
             except Exception as exc:
                 warnings.append(f"skipped PDF for {e['key']} ({exc.__class__.__name__})")
         add_doc({"key": e["key"], "title": e.get("title") or e["key"], "path": pdf, "kind": "library"}, pages)
 
-    for f in _scan(paths, warnings):
+    for f, real in _scan(paths, warnings):
         try:
-            pages = file_pages(f)
+            pages = pages_from_bytes(real.suffix, _read_checked(real))
+        except _Skip as exc:
+            warnings.append(f"skipped {f.name}: {exc}")
+            continue
         except MissingExtra as exc:
             warnings.append(str(exc))
             continue
@@ -244,12 +307,16 @@ def retrieve(question: str, k: int = 5, idx: dict | None = None, use_embeddings:
 
     confined=True (the MCP server): only passages _allowed() lets through,
     with relative paths only."""
-    idx = idx or load_index(strict=confined)
+    idx = idx or load_index(strict=True)
     if not idx or not idx.get("chunks"):
         raise RagError("the index is empty. Add papers with `kx library add`, then run `kx rag index`.")
     chunks, docs = idx["chunks"], idx["docs"]
     shown: dict[int, str | None] = {}
     if confined:
+        try:
+            lib = {e["key"]: e.get("pdf_path") for e in library.load()}
+        except library.LibraryError as exc:
+            raise RagError(str(exc))
         roots = []
         for r in idx.get("paths") or []:
             try:
@@ -257,7 +324,7 @@ def retrieve(question: str, k: int = 5, idx: dict | None = None, use_embeddings:
             except (OSError, RuntimeError):
                 pass
         for di, d in enumerate(docs):
-            v = _allowed(d, roots)
+            v = _allowed(d, roots, lib)
             if v is not False:
                 shown[di] = v
         keep = [i for i, c in enumerate(chunks) if c.get("doc") in shown]

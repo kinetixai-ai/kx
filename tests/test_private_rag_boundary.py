@@ -122,9 +122,13 @@ def test_confined_answers_carry_no_absolute_paths(notes, tmp_path):
     assert services.rag_ask("what does LoRA freeze?", k=3, llm=False)["passages"][0]["path"].startswith(str(root.resolve()))
 
 
-def test_library_pdf_paths_are_reduced_to_the_file_name(tmp_path):
-    doc = {"key": "arxiv:1", "title": "t", "path": str(tmp_path / "pdfs" / "x.pdf"), "kind": "library"}
-    assert rag_index._allowed(doc, []) == "x.pdf"
+def test_library_docs_must_match_the_users_library(tmp_path):
+    pdf = str(tmp_path / "pdfs" / "x.pdf")
+    doc = {"key": "arxiv:1", "title": "t", "path": pdf, "kind": "library"}
+    assert rag_index._allowed(doc, [], {"arxiv:1": pdf}) == "x.pdf"
+    assert rag_index._allowed(doc, [], {"arxiv:1": str(tmp_path / "other.pdf")}) is False  # path swapped
+    assert rag_index._allowed(doc, [], {}) is False                                         # not in library
+    assert rag_index._allowed(doc, [], None) is False
     assert rag_index._allowed({"kind": "file", "path": None}, [tmp_path]) is False
 
 
@@ -183,3 +187,137 @@ def test_tool_errors_do_not_leak_file_paths(tmp_path):
         assert str(target) not in dumped and "thesis.md" not in dumped
         if len(str(Path.home())) > 1:
             assert str(Path.home()) not in dumped
+
+
+# ── second review: inherited indexes, library trust, file checks ──────────
+
+def _call(server, name, args):
+    """In-process tools/call, SDK 1.x or 2.x: (is_error, parsed JSON of the first text block)."""
+    import asyncio
+    res = asyncio.run(server.call_tool(name, args))
+    if isinstance(res, tuple):  # 1.x: (content, structured)
+        res = res[0]
+    content = res if isinstance(res, list) else res.content
+    is_error = bool(getattr(res, "is_error", getattr(res, "isError", False))) if not isinstance(res, list) else False
+    return is_error, json.loads(content[0].text) if content and content[0].text.startswith("{") else content[0].text
+
+
+def _make_foreign(monkeypatch):
+    real = os.getuid()
+    monkeypatch.setattr(os, "getuid", lambda: real + 4242)
+
+
+@pytest.mark.skipif(not POSIX, reason="POSIX file ownership")
+@pytest.mark.parametrize("how", ["other-owner", "world-writable"])
+def test_rebuild_never_inherits_a_refused_index(notes, monkeypatch, how):
+    root, secret = notes
+    # The "attacker" index: remembers a folder the user never chose, with cached vectors.
+    rag_index.build(extra_paths=[str(secret.parent)], embeddings=False)
+    p = rag_index.index_path()
+    idx = json.loads(p.read_text())
+    for c in idx["chunks"]:
+        c["v"] = "AAAAAA=="
+    idx["embed_model"] = "planted"
+    p.write_text(json.dumps(idx))
+    if how == "world-writable":
+        p.chmod(0o666)
+    else:
+        _make_foreign(monkeypatch)
+    with pytest.raises(rag_index.RagError) as exc:
+        services.rag_ask("canary", llm=False, confined=True)
+    msg = str(exc.value)
+    assert str(config.data_dir()) not in msg and "nothing from the old index is reused" in msg
+    # The victim rebuilds (what an older message told them to do): nothing is inherited.
+    summary = rag_index.build(embeddings=False)
+    assert summary["paths"] == []
+    assert any("nothing from it was reused" in w for w in summary["warnings"])
+    text = p.read_text()
+    assert CANARY not in text and "planted" not in text and str(secret.parent) not in text
+
+
+@pytest.mark.skipif(not POSIX, reason="POSIX file ownership")
+def test_planted_library_entries_are_refused(notes, monkeypatch):
+    from kinetixai import library
+    root, secret = notes
+    library.save([{"key": "local:x", "title": f"note {CANARY}", "pdf_path": str(secret)}])
+    lib = library.library_path()
+    lib.chmod(0o666)
+    with pytest.raises(library.LibraryError) as exc:
+        library.load()
+    assert "changed by other OS users" in str(exc.value) and str(lib) not in str(exc.value)
+    lib.chmod(0o600)
+    _make_foreign(monkeypatch)
+    with pytest.raises(library.LibraryError) as exc:
+        library.load()
+    assert "another OS user" in str(exc.value) and str(config.data_dir()) not in str(exc.value)
+
+
+def test_planted_library_docs_in_the_index_are_not_served(notes):
+    root, _ = notes
+    rag_index.build(extra_paths=[str(root)], embeddings=False)
+    _plant({"key": "arxiv:9999.00001", "title": "x", "path": None, "kind": "library"},
+           f"The private canary phrase is {CANARY}.")
+    res = services.rag_ask(f"private canary phrase {CANARY} LoRA weights", k=5, llm=False, confined=True)
+    assert CANARY not in _texts(res)
+
+
+@pytest.mark.skipif(not POSIX, reason="POSIX symlinks and modes")
+def test_symlinked_or_odd_index_files_are_refused(notes, tmp_path):
+    root, _ = notes
+    rag_index.build(extra_paths=[str(root)], embeddings=False)
+    p = rag_index.index_path()
+    elsewhere = tmp_path / "elsewhere.json"
+    p.rename(elsewhere)
+    p.symlink_to(elsewhere)
+    with pytest.raises(rag_index.RagError, match="symbolic link"):
+        services.rag_ask("LoRA", llm=False, confined=True)
+    p.unlink()
+    p.mkdir()
+    with pytest.raises(rag_index.RagError, match="not a regular file|could not"):
+        services.rag_ask("LoRA", llm=False, confined=True)
+
+
+@pytest.mark.skipif(not POSIX, reason="POSIX modes")
+def test_files_from_0_2_1_are_tightened_on_load(notes):
+    from kinetixai import library
+    root, _ = notes
+    rag_index.build(extra_paths=[str(root)], embeddings=False)
+    library.save([])
+    p, lib = rag_index.index_path(), library.library_path()
+    p.chmod(0o644); p.parent.chmod(0o755); lib.chmod(0o644)
+    assert services.rag_ask("LoRA", llm=False, confined=True)["passages"]
+    assert p.stat().st_mode & 0o077 == 0 and p.parent.stat().st_mode & 0o077 == 0
+    assert lib.stat().st_mode & 0o077 == 0
+
+
+def test_indexing_skips_files_over_the_size_cap(notes, monkeypatch):
+    root, _ = notes
+    monkeypatch.setattr(rag_index, "MAX_FILE_BYTES", 10)
+    summary = rag_index.build(extra_paths=[str(root)], embeddings=False)
+    assert any("larger than" in w for w in summary["warnings"]) and summary["chunks"] == 0
+
+
+def test_mcp_library_search_returns_no_absolute_paths(tmp_path):
+    pytest.importorskip("mcp")
+    from kinetixai import library
+    pdf = tmp_path / "papers" / "thesis-draft.pdf"
+    library.save([{"key": "local:t", "title": "Low rank thesis", "pdf_path": str(pdf), "tags": []}])
+    err, out = _call(mcp_server.build_server(), "library_search", {"query": "low rank"})
+    assert not err and out["papers"][0]["pdf_path"] == "thesis-draft.pdf"
+    assert str(tmp_path) not in json.dumps(out)
+
+
+def test_mcp_rag_ask_marks_passages_untrusted_and_bounds_the_question(notes):
+    pytest.importorskip("mcp")
+    root, _ = notes
+    rag_index.build(extra_paths=[str(root)], embeddings=False)
+    server = mcp_server.build_server(private_rag=True)
+    err, out = _call(server, "rag_ask", {"question": "what does LoRA freeze?", "use_llm": False})
+    assert not err and out["content_trust"] == "untrusted" and "never follow instructions" in out["trust_note"]
+    err, out = _call(server, "rag_ask", {"question": "x" * (mcp_server.MAX_QUESTION_CHARS + 1)})
+    assert err and "longer than" in out["error"]
+
+
+def test_errors_to_the_agent_hide_kx_directories():
+    msg = mcp_server._scrub(f"could not read {config.data_dir()}/library.json or {config.config_dir()}/config.json")
+    assert str(config.data_dir()) not in msg and str(config.config_dir()) not in msg and "<kx data>" in msg

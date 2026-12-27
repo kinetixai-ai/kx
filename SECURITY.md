@@ -11,4 +11,10 @@ What kx does to keep you safe:
   otherwise in an owner-only file. kx never prints it and never sends it
   over plain http except to localhost.
 - `kx rag` runs on your machine; with a local Ollama nothing leaves it.
+- `kx mcp` does not offer `rag_ask` unless started with `--private-rag`. With
+  it on, the agent receives text from your indexed documents: treat that as
+  untrusted input (a document can carry instructions aimed at the agent).
+- On Linux and macOS, kx refuses a library or RAG index file owned by another
+  OS user, writable by others, or that is a symbolic link. On Windows there is
+  no owner check: keep `KX_DATA_DIR` inside your own user profile.
 - Release files on GitHub come with `SHA256SUMS`.
