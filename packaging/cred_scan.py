@@ -142,6 +142,17 @@ for url in ODD:
     for a in (["config", "show", "--json"], ["doctor", "--offline"], ["whoami", "--json"], ["ask", "q"]):
         run(a, env=env)
     run(["whoami", "--endpoint", url])
+# A percent-encoded '@' (%40, %2540) is refused and hidden like a real one, on every path.
+CANARIES.append("PCTCANARY17")
+PCT = [f"http://127.0.0.1:{port}/u:PCTCANARY17%40evil.example", f"http://127.0.0.1:{port}/u:PCTCANARY17%2540evil.example",
+       "http://u:PCTCANARY17%40gpu.example:11434", "https://h.example/PCTCANARY17%40x"]
+for url in PCT:
+    for key in ("endpoint", "ollama_url"):
+        run(["config", "set", key, url]); run(["config", "set", key, url, "--json"])
+    env = dict(base, KINETIXAI_ENDPOINT=url, OLLAMA_HOST=url)
+    for a in (["config", "show", "--json"], ["doctor", "--offline"], ["whoami", "--json"], ["ask", "q"]):
+        run(a, env=env)
+    run(["whoami", "--endpoint", url]); run(["login", "--endpoint", url, "--token-stdin"], stdin="kx_" + "c" * 40 + "\n")
 print("proxy requests carrying credentials:", len(px.auth))
 errors = [t for a, t in out if "--json" in a and '"ok": false' in t]
 print("--json error objects checked:", len(errors))

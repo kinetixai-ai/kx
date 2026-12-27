@@ -175,6 +175,9 @@
   (the default is a remote server that would get the token); a refused
   OLLAMA_HOST or ollama_url warns and uses the local default
   (localhost:11434), so text still stays on this machine.
+- Masking treats a percent-encoded '@' (%40, or %2540 decoded once, any
+  case) like '@': refusal messages, redacted URLs and --json never show what
+  comes before it (masked text shows it as '@').
 - `ollama_model` and `embed_model` must be Ollama model names (letters,
   digits and . _ : / -, at most 200 characters, no '@').
 - `kx rag status` checks the index file itself; it cannot tell offline that

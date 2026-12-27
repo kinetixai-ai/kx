@@ -138,6 +138,8 @@ def mask(text: str) -> str:
     """Hide user info (user:password, or a token used as the user name) in
     URL-shaped tokens in free text. Linear in the length of the text."""
     text = str(text)
+    if _ENC_AT.search(text):
+        text = _decode_at(text)  # shown as '@' after masking: a backstop may change text
     if "@" not in text:
         return text
     parts = _TOKEN_SPLIT.split(text)
@@ -168,8 +170,11 @@ def describe(value) -> str:
         scheme, sep, rest = "", "", v  # 'u:pw@https://h': no real scheme, so mask from the start
     # Everything up to the LAST '@' anywhere may be user info: a password can hold
     # '?', '#' or '/', so do this before looking for a query or fragment.
-    if "@" in rest:
-        rest = "***@" + rest.rsplit("@", 1)[1]
+    last = None
+    for last in _AT.finditer(rest):  # an encoded '@' (%40, %2540) hides like a real one
+        pass
+    if last is not None:
+        rest = "***@" + rest[last.end():]
     cut = re.search(r"[?#]", rest)
     if cut:
         rest = rest[:cut.start() + 1] + "***"
@@ -178,8 +183,10 @@ def describe(value) -> str:
 
 def redact_url(url):
     """A URL with any password replaced by ***, for display."""
-    if not isinstance(url, str) or "@" not in url:
+    if not isinstance(url, str) or not _AT.search(url):
         return url
+    if _ENC_AT.search(url):
+        return describe(url)
     if any(c in url for c in "?#\\") or url.count("@") > 1:
         return describe(url)  # urlsplit would cut user info at '?' or '#': mask everything before the last '@'
     try:
@@ -261,6 +268,16 @@ def validate(key: str, value):
     if key == "token_store" and value not in TOKEN_STORES:
         raise ValueError("token_store must be auto or file.")
     return value
+
+
+# '@' and its percent-encoded forms (%40, and %2540 decoded once), for hiding
+_AT = re.compile(r"@|%(?:25)?40", re.IGNORECASE)
+_ENC_AT = re.compile(r"%(?:25)?40", re.IGNORECASE)
+
+
+def _decode_at(text: str) -> str:
+    """For masking only: an encoded '@' is treated as a real one."""
+    return _ENC_AT.sub("@", text)
 
 
 _MODEL_NAME = re.compile(r"[A-Za-z0-9._:/-]{1,200}")

@@ -674,3 +674,20 @@ def test_model_names_are_validated(bad):
     for good in ("llama3.1", "nomic-embed-text:latest", "hf.co/org/model:Q4_K_M"):
         assert runner.invoke(cli.app, ["config", "set", "ollama_model", good]).exit_code == 0
         assert config.load()["ollama_model"] == good
+
+
+@pytest.mark.parametrize("enc", ["%40", "%2540", "%2540".upper(), "%40".lower()])
+def test_encoded_at_is_hidden_in_every_refusal_message(enc, monkeypatch):
+    value = f"http://127.0.0.1:9/u:ENCCANARY{enc}evil.example"
+    for args, env in ((["whoami", "--json"], {"KINETIXAI_ENDPOINT": value}), (["whoami", "--endpoint", value], {}),
+                      (["config", "set", "endpoint", value], {}), (["config", "set", "ollama_url", value], {}),
+                      (["login", "--endpoint", value, "--token-stdin"], {}),
+                      (["config", "show", "--json"], {"OLLAMA_HOST": value})):
+        for k, v in env.items():
+            monkeypatch.setenv(k, v)
+        res = runner.invoke(cli.app, args, input="kx_" + "e" * 40 + "\n")
+        assert "ENCCANARY" not in res.output, args
+        for k in env:
+            monkeypatch.delenv(k)
+    assert "ENCCANARY" not in config.describe(value) and "ENCCANARY" not in config.redact_url(value)
+    assert "ENCCANARY" not in config.mask(value) and "ENCCANARY" not in config.mask(f"see {value} now")
