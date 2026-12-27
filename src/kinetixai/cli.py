@@ -620,12 +620,16 @@ def mcp(
         False, "--private-rag",
         help="Let the rag_ask tool return passages from your own indexed documents to the agent (off by default). "
              "With --config, adds the flag to the generated config."),
+    library_search: bool = typer.Option(
+        False, "--library-search",
+        help="Let the library_search tool return entries of your own library (titles, authors, abstracts, "
+             "tags, PDF file names) to the agent (off by default). With --config, adds the flag."),
     json_out: bool = JSON,
 ) -> None:
     """Run an MCP server on stdio so agents (Goose, Cline, Continue, OpenHands, ...) can use kx.
 
-    rag_ask stays off unless you pass --private-rag: its answers carry text from your own documents
-    to the agent and to whichever model the agent uses."""
+    Nothing from your machine reaches the agent by default. library_search needs --library-search
+    and rag_ask needs --private-rag; each flag turns on only its own tool."""
     from . import mcp_server
     if (write or file) and not config_for:
         output.error("--write and --file need --config CLIENT.")
@@ -638,7 +642,7 @@ def mcp(
             output.error(f"unknown client {config_for!r}; choose from: {', '.join(mcp_server.CLIENTS)}")
             raise typer.Exit(code=2)
         try:
-            res = mcp_server.write_config(config_for, file, private_rag=private_rag)
+            res = mcp_server.write_config(config_for, file, private_rag=private_rag, library_search=library_search)
         except ValueError as exc:
             output.error(str(exc))
             raise typer.Exit(code=2)
@@ -659,7 +663,7 @@ def mcp(
         return
     if config_for:
         try:
-            snip = mcp_server.config_snippet(config_for, private_rag=private_rag)
+            snip = mcp_server.config_snippet(config_for, private_rag=private_rag, library_search=library_search)
         except ValueError as exc:
             output.error(str(exc))
             raise typer.Exit(code=2)
@@ -672,7 +676,7 @@ def mcp(
                 output.err.print(f"# {snip['note']}")
         return
     if info or json_out:
-        data = mcp_server.info(private_rag=private_rag)
+        data = mcp_server.info(private_rag=private_rag, library_search=library_search)
         if json_out:
             output.emit_json(data)
         else:
@@ -680,9 +684,12 @@ def mcp(
             output.console.print(f"mcp package installed: {data['mcp_installed']}")
             output.console.print("rag_ask over your own documents: "
                                  + ("on (--private-rag)" if private_rag else "off (start with --private-rag to allow)"))
+            output.console.print("library_search over your library: "
+                                 + ("on (--library-search)" if library_search
+                                    else "off (start with --library-search to allow)"))
         return
     try:
-        mcp_server.run(private_rag=private_rag)
+        mcp_server.run(private_rag=private_rag, library_search=library_search)
     except mcp_server.MissingMcp as exc:
         output.error(str(exc))
         raise typer.Exit(code=1)

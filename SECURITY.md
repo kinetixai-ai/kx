@@ -11,6 +11,8 @@ What kx does to keep you safe:
   otherwise in an owner-only file. kx never prints it and never sends it
   over plain http except to localhost.
 - `kx rag` runs on your machine; with a local Ollama nothing leaves it.
+- `kx mcp` offers no tool that reads your files by default: `library_search`
+  needs `--library-search` and `rag_ask` needs `--private-rag` (separately).
 - `kx mcp` does not offer `rag_ask` unless started with `--private-rag`. With
   it on, the agent receives text from your indexed documents: treat that as
   untrusted input (a document can carry instructions aimed at the agent).

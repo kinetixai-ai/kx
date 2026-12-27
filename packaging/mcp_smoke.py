@@ -37,10 +37,14 @@ send({"jsonrpc": "2.0", "method": "notifications/initialized"})
 send({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
 tools = recv(2)["result"]["tools"]
 print("tools/list ->", [t["name"] for t in tools])
+# Off by default: nothing from the user's machine. library_search needs --library-search.
+if "library_search" in {t["name"] for t in tools}:
+    raise SystemExit("library_search must not be listed without --library-search")
 send({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "library_search", "arguments": {"query": "attention", "limit": 5}}})
-res = recv(3)["result"]
-payload = res.get("structuredContent") or json.loads(res["content"][0]["text"])
-print("tools/call library_search ->", [x["key"] for x in payload["papers"]], "isError", res.get("isError"))
+msg = recv(3)
+if "error" not in msg and not msg["result"].get("isError"):
+    raise SystemExit(f"library_search should be unavailable without --library-search: {msg}")
+print("tools/call library_search (default) -> unavailable")
 # Off by default: rag_ask is not offered, and calling it is an unknown tool, never passages.
 if "rag_ask" in {t["name"] for t in tools}:
     raise SystemExit("rag_ask must not be listed without --private-rag")
@@ -55,10 +59,28 @@ payload = json.loads(res["content"][0]["text"])
 if not res.get("isError") or payload.get("ok") is not False:
     raise SystemExit(f"bad input should be a tool error: {res}")
 print("tools/call get_paper (bad id) -> isError", res.get("isError"), "ok", payload["ok"])
-expected = {"search_papers", "get_paper", "find_code", "find_models", "find_datasets", "library_search"}
+expected = {"search_papers", "get_paper", "find_code", "find_models", "find_datasets"}
 missing = expected - {t["name"] for t in tools}
 if missing:
     raise SystemExit(f"missing tools: {sorted(missing)}")
+p.stdin.close(); p.wait(timeout=10)
+
+# --library-search: library_search answers, rag_ask is still off.
+p = subprocess.Popen(cmd + ["--library-search"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                     text=True, encoding="utf-8")
+send({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+    "protocolVersion": "2025-06-18", "capabilities": {},
+    "clientInfo": {"name": "kx-e2e", "version": "0"}}})
+recv(1)
+send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+send({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
+names = {t["name"] for t in recv(2)["result"]["tools"]}
+if "library_search" not in names or "rag_ask" in names:
+    raise SystemExit(f"--library-search should add library_search only: {sorted(names)}")
+send({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "library_search", "arguments": {"query": "attention", "limit": 5}}})
+res = recv(3)["result"]
+payload = res.get("structuredContent") or json.loads(res["content"][0]["text"])
+print("tools/call library_search (--library-search) ->", [x["key"] for x in payload["papers"]], "isError", res.get("isError"))
 p.stdin.close(); p.wait(timeout=10)
 
 # Opted in: rag_ask answers from the local index.
@@ -70,8 +92,9 @@ send({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
 recv(1)
 send({"jsonrpc": "2.0", "method": "notifications/initialized"})
 send({"jsonrpc": "2.0", "id": 9, "method": "tools/list"})
-if "rag_ask" not in {t["name"] for t in recv(9)["result"]["tools"]}:
-    raise SystemExit("rag_ask should be listed with --private-rag")
+names = {t["name"] for t in recv(9)["result"]["tools"]}
+if "rag_ask" not in names or "library_search" in names:
+    raise SystemExit(f"--private-rag should add rag_ask only: {sorted(names)}")
 send({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "rag_ask", "arguments": {"question": "what does LoRA freeze?", "k": 2, "use_llm": False}}})
 res = recv(2)["result"]
 if res.get("isError"):

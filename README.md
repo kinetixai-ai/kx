@@ -90,8 +90,12 @@ you allowed does. Passwords in URLs are masked whenever kx prints a setting.
 
 ## MCP tools
 
-`search_papers`, `get_paper`, `find_code`, `find_models`, `find_datasets`,
-`library_search`, and `rag_ask` only with `--private-rag`. Works with MCP SDK 1.x and 2.x. For Open WebUI,
+`search_papers`, `get_paper`, `find_code`, `find_models`, `find_datasets` (public
+sources only). Two tools that read your own files are off unless you turn each
+on: `library_search` with `kx mcp --library-search`, `rag_ask` with
+`kx mcp --private-rag`; neither flag turns on the other. Without them no file
+name, title, author, abstract, path or document text from your machine reaches
+the agent. Works with MCP SDK 1.x and 2.x. For Open WebUI,
 expose it through mcpo: `uvx mcpo --port 8000 -- kx mcp`.
 
 `kx mcp --config <client>` only prints a snippet; it never edits your files.
@@ -129,9 +133,12 @@ Next release (0.2.2, unreleased; not in 0.2.1 on PyPI):
   (and any Ollama answer written from them, and `library_search` entries) are
   marked untrusted, but only index documents you trust.
   Tool error messages do not include file paths or kx's directories.
-  `library_search` stays on and returns no absolute paths (a PDF's file name
-  only): it returns your library entries
-  (title, authors, abstract, tags and the local PDF path, if any).
+- **`library_search` is off unless you opt in** (`kx mcp --library-search`, or
+  `kx mcp --config <client> --library-search [--write]`). With it on, it
+  returns your library entries (title, authors, abstract, tags and the PDF's
+  file name, never its path), marked as untrusted content.
+  **Upgrading from 0.2.1:** `library_search` was on by default there; add
+  `--library-search` to the server's args if you want to keep it.
 - **Failures are MCP tool errors.** When every source a tool asked failed
   (network, proxy, provider down) or an argument is invalid, the result has
   `isError: true`. The first text block is the same JSON as before, now with

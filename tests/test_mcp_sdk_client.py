@@ -91,7 +91,7 @@ def _run(tmp_path, env, extra_args, calls):
 
 
 def test_sdk_client_initialize_list_and_offline_calls(tmp_path, indexed_env):
-    init, tools, out, stderr = _run(tmp_path, indexed_env, [], {
+    init, tools, out, stderr = _run(tmp_path, indexed_env, ["--library-search"], {
         "lib": ("library_search", {"query": "attention", "limit": 5}),
         "rag_off": ("rag_ask", {"question": "what does LoRA freeze?", "k": 2, "use_llm": False}),
         "missing_arg": ("library_search", {"limit": 2}),
@@ -102,7 +102,7 @@ def test_sdk_client_initialize_list_and_offline_calls(tmp_path, indexed_env):
     from kinetixai import __version__, mcp_server
     info = _g(init, "server_info", "serverInfo")
     assert (info.name, info.version) == ("kinetixai", __version__)  # not the SDK's version (1.x did that)
-    assert {t.name for t in tools} == set(mcp_server.TOOLS)
+    assert {t.name for t in tools} == set(mcp_server.tool_names(library_search=True))
     schemas = {t.name: _g(t, "input_schema", "inputSchema") for t in tools}
     assert schemas["library_search"]["required"] == ["query"]
     assert "rag_ask" not in schemas
@@ -111,7 +111,7 @@ def test_sdk_client_initialize_list_and_offline_calls(tmp_path, indexed_env):
     assert not _is_error(lib)
     assert [p["key"] for p in _payload(lib)["papers"]] == ["arxiv:2205.14135", "arxiv:1706.03762"]
 
-    # Without --private-rag, rag_ask is not offered at all, and calling it anyway is an
+    # --library-search does not turn on rag_ask: without --private-rag it is not offered at all, and calling it anyway is an
     # unknown tool (a protocol error or an isError result, depending on the SDK): no passages.
     off = out["rag_off"]
     assert isinstance(off, Exception) or _is_error(off)
@@ -129,6 +129,7 @@ def test_sdk_client_private_rag_opt_in(tmp_path, indexed_env):
     })
     from kinetixai import mcp_server
     assert {t.name for t in tools} == set(mcp_server.tool_names(private_rag=True))
+    assert "library_search" not in {t.name for t in tools}  # --private-rag does not turn it on
     schemas = {t.name: _g(t, "input_schema", "inputSchema") for t in tools}
     assert schemas["rag_ask"]["properties"]["use_llm"]["type"] == "boolean"
     rag = out["rag"]
@@ -148,7 +149,7 @@ def test_sdk_client_network_and_input_failures_are_tool_errors(tmp_path):
         "datasets": ("find_datasets", {"query": "squad", "limit": 3}),
         "bad_id": ("get_paper", {"id": "not a paper id"}),
         "bad_sort": ("find_models", {"query": "bert", "sort": "bogus"}),
-        "empty_lib": ("library_search", {"query": "attention"}),
+        "lib_off": ("library_search", {"query": "attention"}),
         "unknown": ("no_such_tool", {}),
     })
     assert "Traceback" not in stderr
@@ -165,8 +166,8 @@ def test_sdk_client_network_and_input_failures_are_tool_errors(tmp_path):
     assert _is_error(paper) and _payload(paper)["ok"] is False and "unreachable" in _payload(paper)["error"]
     assert _is_error(out["bad_id"]) and "not an arXiv id" in _payload(out["bad_id"])["error"]
     assert _is_error(out["bad_sort"]) and "sort must be one of" in _payload(out["bad_sort"])["error"]
-    # An empty library is an answer, not an error.
-    assert not _is_error(out["empty_lib"]) and _payload(out["empty_lib"])["papers"] == []
+    # Without --library-search the library tool does not exist: an unknown tool, never entries.
+    assert isinstance(out["lib_off"], Exception) or _is_error(out["lib_off"])
     # Unknown tool: the spec lists it as a JSON-RPC protocol error, but both SDKs' servers (1.30, 2.3)
     # answer with an isError result. That is SDK behaviour, not kx's; either way it is never a success.
     unknown = out["unknown"]

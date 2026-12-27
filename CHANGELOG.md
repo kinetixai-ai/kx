@@ -1,6 +1,14 @@
 # Changelog
 
 ## 0.2.2 (unreleased, not on PyPI yet)
+- **Behaviour change (MCP):** `library_search` is off by default. It is only
+  registered when the server is started with `kx mcp --library-search` (not in
+  `tools/list` otherwise; calling it is an unknown-tool error). It is separate
+  from `--private-rag`: each flag turns on only its own tool. Without either,
+  no local file names, titles, authors, abstracts, paths or document text reach
+  the agent through any tool, error or note. 0.2.1 users who used
+  `library_search` must add `--library-search` (`kx mcp --config <client>
+  --library-search --write` updates a JSON client config).
 - `--json` now applies to failures too: every error prints one
   `{"ok": false, "error": "..."}` object on stdout as well as the usual
   message on stderr. Exit codes are unchanged. Before, some commands

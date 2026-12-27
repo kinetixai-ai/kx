@@ -69,7 +69,7 @@ def test_stdio_handshake_list_and_call(tmp_path):
     assert runner.invoke(cli.app, ["library", "add", "--from-file", str(FIXTURE)]).exit_code == 0
     from conftest import clean_env
     env = clean_env()
-    proc = subprocess.Popen([sys.executable, "-m", "kinetixai", "mcp"], stdin=subprocess.PIPE,
+    proc = subprocess.Popen([sys.executable, "-m", "kinetixai", "mcp", "--library-search"], stdin=subprocess.PIPE,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", env=env)
     try:
         _rpc(proc, {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
@@ -78,7 +78,7 @@ def test_stdio_handshake_list_and_call(tmp_path):
         _rpc(proc, {"jsonrpc": "2.0", "method": "notifications/initialized"})
         _rpc(proc, {"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
         names = {t["name"] for t in _read(proc, 2)["result"]["tools"]}
-        assert names == set(mcp_server.TOOLS)
+        assert names == set(mcp_server.tool_names(library_search=True))
         _rpc(proc, {"jsonrpc": "2.0", "id": 3, "method": "tools/call",
                     "params": {"name": "library_search", "arguments": {"query": "low rank"}}})
         result = _read(proc, 3)["result"]
