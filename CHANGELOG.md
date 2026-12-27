@@ -93,6 +93,19 @@
 - API errors whose body is not a JSON object are clean errors; a failed query
   embedding adds a note that keyword search was used; warnings name "kx's
   settings file (config.json)" rather than its full path.
+- **Behaviour change:** a token file that other OS users can read or change
+  (0644, 0640, 0660, 0666 ...) is refused, not tightened: the token may have
+  been copied, so revoke it and log in again. A `config.json` the group can
+  change (0660, 0664) is refused too (0644 is still tightened); a config
+  folder others can change is flagged.
+- **Behaviour change:** questions, like tokens, never go over plain http to a
+  host other than this machine. A 200 answer kx cannot read (empty, HTML,
+  not a JSON object, no answer or user field) is an error with a non-zero
+  exit, not an empty answer or "token no longer valid".
+- `kx doctor --offline` makes no network contact (a non-local Ollama is
+  skipped, and says so); without `--offline` a non-local Ollama is checked
+  only with `allow_remote_ollama`. `kx rag ask` notes when it skipped a
+  non-local Ollama and used keyword search.
 - The token file (`credentials.json`) is read and written like kx's other
   private files: no symbolic links, this OS user's only, 0600 (POSIX). A
   refused token file stops login/whoami/ask/logout with a message, sends

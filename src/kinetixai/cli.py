@@ -89,7 +89,9 @@ def version(json_out: bool = JSON) -> None:
 
 @app.command()
 def doctor(
-    offline: bool = typer.Option(False, "--offline", help="Skip the network checks."),
+    offline: bool = typer.Option(False, "--offline",
+                                 help="No network contact: skip the network checks and any non-local Ollama "
+                                      "(a local Ollama is still checked)."),
     strict: bool = typer.Option(False, "--strict", "--exit-code",
                                 help="Exit 1 when a check fails (Python version, library file, network). "
                                      "Without it, doctor always exits 0."),

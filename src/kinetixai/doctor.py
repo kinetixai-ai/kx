@@ -86,7 +86,13 @@ def run(offline: bool = False) -> dict:
 
     url = cfg["ollama_url"]
     why: list = []
-    installed = ollama.models(url, why=why)
+    if not ollama.is_local(url) and (offline or not cfg.get("allow_remote_ollama")):
+        # --offline promises no network contact; a remote Ollama also needs allow_remote_ollama.
+        installed = None
+        why.append("skipped: Ollama is set to a non-local address and "
+                   + ("--offline was given" if offline else "allow_remote_ollama is false"))
+    else:
+        installed = ollama.models(url, why=why)
     checks["ollama"] = {
         "note": why[0] if why else None,
         "url": config.redact_url(url),

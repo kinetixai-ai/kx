@@ -38,10 +38,11 @@ class KinetixApi:
             scheme = urlparse(self.endpoint).scheme
         except ValueError:
             raise ApiError(f"{self.shown!r} is not a valid endpoint.")
-        if token and scheme != "https" and not _loopback(self.endpoint):
+        if scheme != "https" and not _loopback(self.endpoint):
+            # Every call carries the token or a question: plain http only to this machine.
             raise ApiError(
-                f"refusing to send your API token over plain http to {self.shown}. "
-                "Use an https endpoint (or localhost for development)."
+                f"refusing to send your {'API token' if token else 'question'} over plain http to {self.shown}. "
+                "Use an https endpoint (or localhost for development). Nothing was sent."
             )
 
     def _headers(self) -> dict:
@@ -70,6 +71,11 @@ class KinetixApi:
         try:
             data = r.json()
         except ValueError:
+            data = None
+        if 200 <= r.status_code < 300 and r.content and not isinstance(data, dict):
+            raise ApiError(f"{self.shown} did not answer like the KinetixAI API (HTTP {r.status_code}, "
+                           "not a JSON object). Check the endpoint with `kx config get endpoint`.", r.status_code)
+        if data is None:
             data = {}
         if r.status_code == 401:
             raise ApiError(_err(data) or "not signed in. Run `kx login`.", 401)
@@ -83,11 +89,22 @@ class KinetixApi:
 
     def ask(self, question: str) -> dict:
         """POST /api/ask -> {answer, citations, grounded}."""
-        return self._call("POST", "/api/ask", json={"question": question})
+        data = self._call("POST", "/api/ask", json={"question": question})
+        if not isinstance(data.get("answer"), str) or not data["answer"].strip():
+            raise ApiError(f"{self.shown} returned no answer kx could read. Try again, or check the endpoint "
+                           "with `kx config get endpoint`.")
+        return data
 
     def me(self) -> dict | None:
         """GET /api/auth/me -> the signed-in user, or None."""
-        return self._call("GET", "/api/auth/me").get("user")
+        data = self._call("GET", "/api/auth/me")
+        if "user" not in data:
+            raise ApiError(f"{self.shown} did not answer like the KinetixAI API (no user field). Check the "
+                           "endpoint with `kx config get endpoint`.")
+        user = data["user"]
+        if user is not None and not isinstance(user, dict):
+            raise ApiError(f"{self.shown} returned a user kx could not read.")
+        return user
 
     def revoke_current(self) -> dict:
         """DELETE /api/auth/tokens?id=current: a token revoking itself."""

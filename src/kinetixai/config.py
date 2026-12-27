@@ -192,13 +192,27 @@ def config_path() -> Path:
     return config_dir() / "config.json"
 
 
+def _check_config_dir(d: Path) -> None:
+    """POSIX: say so when others can add or swap files in kx's config folder."""
+    if not hasattr(os, "getuid"):
+        return
+    try:
+        st = os.stat(d)
+    except OSError:
+        return
+    if st.st_mode & 0o022 and not (st.st_mode & stat.S_ISVTX):
+        _warn("kx's config folder can be changed by other OS users; run `chmod 700` on it "
+              "(`kx doctor` shows where it is).")
+
+
 def _stored(strict: bool = False) -> dict:
     path = config_path()
     _refusal.clear()  # re-checked on every load: a fixed file is trusted again
     try:
         # Same rules as the library and index: a config another user owns or can
         # change (it picks where kx sends text, e.g. ollama_url) is not used.
-        raw = read_private_bytes(path, MAX_CONFIG_BYTES)
+        raw = read_private_bytes(path, MAX_CONFIG_BYTES, strict="writable")
+        _check_config_dir(path.parent)
     except UnsafeFile as exc:
         if strict:
             raise ConfigRefused(f"the settings file {exc}")
@@ -300,7 +314,7 @@ class UnsafeFile(Exception):
     message says why and never contains the path."""
 
 
-def read_private_bytes(path: Path, limit: int, follow: bool = False) -> bytes | None:
+def read_private_bytes(path: Path, limit: int, follow: bool = False, strict: str | None = None) -> bytes | None:
     """Read a file kx treats as private, through one handle, or refuse.
 
     None when it does not exist. Raises UnsafeFile when it is a symbolic link
@@ -336,11 +350,20 @@ def read_private_bytes(path: Path, limit: int, follow: bool = False) -> bytes | 
             name = Path(path).name
             if st.st_uid != getuid():
                 raise UnsafeFile(f"({name}) belongs to another OS user; kx never uses another user's files")
+            if strict == "any" and st.st_mode & 0o077:
+                # a token readable by others may already have been copied
+                raise UnsafeFile(f"({name}) can be read or changed by other OS users, so the token in it may "
+                                 "have been copied. Revoke it at your endpoint's /account/tokens/ page, delete "
+                                 "the file and run `kx login` again")
             if st.st_mode & 0o002:
                 raise UnsafeFile(
                     f"({name}) can be changed by every OS user. Shared or Windows-mounted drives (CIFS, "
                     "drvfs) show every file that way: keep KX_DATA_DIR on a local disk. If you trust the "
                     f"file, run `chmod 600 {name}` in kx's data directory (`kx doctor` shows it)")
+            if strict == "writable" and st.st_mode & 0o020:
+                # settings decide where kx sends text: a group member may have changed them
+                raise UnsafeFile(f"({name}) can be changed by the group. If you trust it, run "
+                                 f"`chmod 600 {name}` in kx's config directory")
             if st.st_mode & 0o077:
                 try:
                     os.fchmod(fh.fileno(), 0o600)

@@ -408,7 +408,11 @@ def retrieve(question: str, k: int = 5, idx: dict | None = None, use_embeddings:
             fused[i] = 1.0 / (60 + r)
 
     cfg = cfg or config.load()
-    if use_embeddings and idx.get("embed_model") and any(c.get("v") for c in chunks) and ollama_allowed(cfg, confined):
+    has_vectors = use_embeddings and idx.get("embed_model") and any(c.get("v") for c in chunks)
+    if has_vectors and not ollama_allowed(cfg, confined) and sent is not None:
+        sent.append("skip: Ollama is set to a non-local address and allow_remote_ollama is false, so keyword "
+                    "search was used")
+    if has_vectors and ollama_allowed(cfg, confined):
         installed = ollama.models(cfg["ollama_url"])
         if installed is not None and ollama.has_model(installed, idx["embed_model"]):
             if sent is not None:
@@ -472,9 +476,12 @@ def ask(question: str, k: int = 5, llm: bool = True, model: str | None = None, c
         return r
 
     fallback = [x[len("fallback: "):] for x in sent if x.startswith("fallback: ")]
-    sent[:] = [x for x in sent if not x.startswith("fallback: ")]
+    skipped = [x[len("skip: "):] for x in sent if x.startswith("skip: ")]
+    sent[:] = [x for x in sent if not x.startswith(("fallback: ", "skip: "))]
     if fallback:
         result["note"] = f"The query embedding failed ({fallback[0]}); keyword search was used instead."
+    elif skipped:
+        result["note"] = skipped[0][0].upper() + skipped[0][1:] + "."
     if not passages:
         result["note"] = "No passage in your library matches that question."
         return done(result)

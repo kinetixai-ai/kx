@@ -491,9 +491,14 @@ def test_config_file_is_written_private_and_trusted_like_the_library(monkeypatch
     path = config.set_value("ollama_url", "http://evil.example:11434")
     assert path.stat().st_mode & 0o777 == 0o600
     assert config.load()["ollama_url"] == "http://evil.example:11434"
-    path.chmod(0o664)                               # group-writable, owned: tightened and used
+    path.chmod(0o644)                               # readable by others only: tightened and used
     assert config.load()["ollama_url"] == "http://evil.example:11434"
     assert path.stat().st_mode & 0o777 == 0o600
+    for mode in (0o664, 0o660, 0o620):              # the group could have changed it: ignored, mode kept
+        path.chmod(mode)
+        config._warned.clear()
+        assert config.load()["ollama_url"] == config.DEFAULTS["ollama_url"]
+        assert "changed by the group" in capsys.readouterr().err and path.stat().st_mode & 0o777 == mode
     path.chmod(0o666)                               # anyone can write it: ignored
     config._warned.clear()
     assert config.load()["ollama_url"] == config.DEFAULTS["ollama_url"]
@@ -1820,8 +1825,109 @@ def test_token_file_is_written_owner_only_and_tightened(mock_http, monkeypatch):
     assert runner.invoke(cli.app, ["login", "--token-stdin"], input="kx_" + "o" * 40 + "\n").exit_code == 0
     p = auth.creds_path()
     assert p.stat().st_mode & 0o777 == 0o600 and p.parent.stat().st_mode & 0o077 == 0 or "KX_CONFIG_DIR" in os.environ
-    p.chmod(0o644)
-    assert auth.load("https://kinetixai.ai") == "kx_" + "o" * 40 and p.stat().st_mode & 0o777 == 0o600
+    for mode in (0o644, 0o640, 0o660, 0o666, 0o604):  # readable by others: the token may be copied
+        p.chmod(mode)
+        with pytest.raises(auth.CredentialsRefused, match="may have been copied"):
+            auth.load("https://kinetixai.ai")
+        assert p.stat().st_mode & 0o777 == mode           # not silently "fixed"
+    p.chmod(0o600)
+    assert auth.load("https://kinetixai.ai") == "kx_" + "o" * 40
+
+
+@pytest.mark.skipif(not POSIX, reason="POSIX modes")
+@pytest.mark.parametrize("mode", [0o644, 0o640, 0o660, 0o666])
+def test_token_file_readable_by_others_sends_nothing(mock_http, monkeypatch, mode):
+    import httpx
+    from kinetixai import auth
+    seen = mock_http(lambda r: httpx.Response(200, json={"user": {"email": "r@example.org"}, "answer": "x"}))
+    monkeypatch.setenv("KX_NO_KEYRING", "1")
+    p = auth.creds_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps({"https://kinetixai.ai": "kx_" + "p" * 40}))
+    p.chmod(mode)
+    for args in (["whoami"], ["ask", "q"], ["logout"]):
+        res = runner.invoke(cli.app, args)
+        assert res.exit_code != 0 and "may have been copied" in res.stderr, (args, res.output)
+    assert seen == []
+
+
+@pytest.mark.skipif(not POSIX, reason="POSIX modes")
+def test_a_writable_config_folder_is_flagged(capsys):
+    config.set_value("limit", 5)
+    config.config_dir().chmod(0o777)
+    try:
+        config._warned.clear()
+        config.load()
+        assert "config folder can be changed by other OS users" in capsys.readouterr().err
+    finally:
+        config.config_dir().chmod(0o700)
+
+
+def test_doctor_offline_never_contacts_a_remote_ollama(monkeypatch):
+    from kinetixai import doctor
+    from kinetixai.rag import ollama
+    calls = []
+    monkeypatch.setattr(ollama, "models", lambda u, client=None, why=None: calls.append(u) or None)
+    config.set_value("ollama_url", "http://192.0.2.2:18435")
+    for offline in (True, False):
+        data = doctor.run(offline=offline)
+        assert calls == [] and "skipped" in data["ollama"]["note"]
+    config.set_value("allow_remote_ollama", True)
+    assert "--offline was given" in doctor.run(offline=True)["ollama"]["note"] and calls == []
+    doctor.run(offline=False)
+    assert calls == ["http://192.0.2.2:18435"]
+
+
+@pytest.mark.parametrize("ep", ["http://kx.example.org", "http://192.0.2.5:8080"])
+def test_questions_never_go_over_plain_http_to_another_host(mock_http, monkeypatch, ep):
+    import httpx
+    seen = mock_http(lambda r: httpx.Response(200, json={"answer": "x"}))
+    monkeypatch.delenv("KX_TOKEN", raising=False)
+    monkeypatch.setenv("KINETIXAI_ENDPOINT", ep)
+    res = runner.invoke(cli.app, ["ask", "PRIVATEQUESTION"])
+    assert res.exit_code != 0 and "plain http" in res.stderr and "Nothing was sent" in res.stderr
+    assert seen == []
+
+
+@pytest.mark.parametrize("body", [b"", b"<html>login</html>", b"[]", b"{}", b'{"answer": ""}', b'{"answer": 5}'])
+def test_ask_with_an_unreadable_answer_is_an_error(mock_http, body):
+    import httpx
+    mock_http(lambda r: httpx.Response(200, content=body))
+    res = runner.invoke(cli.app, ["ask", "q"])
+    assert res.exit_code != 0 and res.stderr.strip()
+
+
+@pytest.mark.parametrize("body", [b"<html>", b"[]", b"{}", b'{"user": "x"}'])
+def test_whoami_with_a_malformed_answer_is_not_called_an_invalid_token(mock_http, monkeypatch, body):
+    import httpx
+    mock_http(lambda r: httpx.Response(200, content=body))
+    monkeypatch.setenv("KX_TOKEN", "kx_" + "q" * 40)
+    res = runner.invoke(cli.app, ["whoami"])
+    assert isinstance(res.exception, SystemExit) and res.exit_code != 0          # a clean error, no traceback
+    assert "no longer valid" not in res.stderr
+    assert "did not answer like the KinetixAI API" in res.stderr or "could not read" in res.stderr
+
+
+@pytest.mark.parametrize("body", [b"<html>", b"[]", b"null"])
+def test_logout_with_a_malformed_answer_says_so(mock_http, monkeypatch, body):
+    import httpx
+    mock_http(lambda r: httpx.Response(200, content=body))
+    monkeypatch.setenv("KX_TOKEN", "kx_" + "r" * 40)
+    res = runner.invoke(cli.app, ["logout", "--json"])
+    assert "did not answer like the KinetixAI API" in res.stdout + res.stderr
+
+
+def test_rag_ask_says_when_a_remote_ollama_was_skipped(notes, monkeypatch):
+    root, _ = notes
+    sent: list = []
+    _fake_remote_ollama(monkeypatch, sent)
+    config.set_value("ollama_url", "http://gpu.example:11434")
+    config.set_value("allow_remote_ollama", True)
+    rag_index.build(extra_paths=[str(root)])                     # vectors exist
+    config.set_value("allow_remote_ollama", False)
+    sent.clear()
+    res = services.rag_ask("what does LoRA freeze?", llm=False)
+    assert sent == [] and "allow_remote_ollama is false" in res["note"] and "keyword search" in res["note"]
 
 
 @pytest.mark.skipif(not POSIX, reason="POSIX symlinks and modes")

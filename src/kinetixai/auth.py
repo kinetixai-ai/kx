@@ -64,7 +64,7 @@ def _read_file() -> dict:
     with a token kx cannot trust and the file is never overwritten."""
     p = creds_path()
     try:
-        raw = config.read_private_bytes(p, MAX_CREDENTIALS_BYTES)
+        raw = config.read_private_bytes(p, MAX_CREDENTIALS_BYTES, strict="any")
     except config.UnsafeFile as exc:
         raise CredentialsRefused(f"the token file {exc}. kx will not use or replace it, and nothing was "
                                    "sent. Fix or remove it (in kx's config directory), then run `kx login`.")

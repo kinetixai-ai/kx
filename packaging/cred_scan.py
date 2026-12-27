@@ -131,6 +131,17 @@ for kind in (("bad-json",) if os.name == "nt" else ("world-writable", "symlink",
         if r.returncode == 0 or len(api.hits) + len(px.seen) != before:
             fail_open.append((kind, a))
 print("refused-settings runs that sent something or exited 0:", len(fail_open))
+# '?', '#' and '/' inside the user info, through every entry point.
+CANARIES.append("QFCANARY16")
+ODD = [f"https://u:pa?QFCANARY16@h.example", "https://kx_QFCANARY16#@host", "https://u:p/QFCANARY16@h.example/x",
+       "u:pa#QFCANARY16@host"]
+for url in ODD:
+    for key in ("endpoint", "ollama_url"):
+        run(["config", "set", key, url]); run(["config", "set", key, url, "--json"])
+    env = dict(base, KINETIXAI_ENDPOINT=url, OLLAMA_HOST=url)
+    for a in (["config", "show", "--json"], ["doctor", "--offline"], ["whoami", "--json"], ["ask", "q"]):
+        run(a, env=env)
+    run(["whoami", "--endpoint", url])
 print("proxy requests carrying credentials:", len(px.auth))
 errors = [t for a, t in out if "--json" in a and '"ok": false' in t]
 print("--json error objects checked:", len(errors))
