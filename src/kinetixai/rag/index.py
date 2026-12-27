@@ -470,8 +470,8 @@ def ask(question: str, k: int = 5, llm: bool = True, model: str | None = None, c
     if not llm:
         return done(result)
     if not ollama_allowed(cfg, confined):
-        result["note"] = ("Ollama is set to a non-local address, so the agent gets passages only: kx does not "
-                          "send your documents' text off this machine for an agent unless you run "
+        result["note"] = ("Ollama is set to a non-local address, so here are the passages only: kx does not "
+                          "send your documents' text off this machine unless you run "
                           "`kx config set allow_remote_ollama true`.")
         return done(result)
     why: list = []
