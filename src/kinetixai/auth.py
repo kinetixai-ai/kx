@@ -36,6 +36,10 @@ def creds_path() -> Path:
 def _keyring():
     if os.environ.get("KX_NO_KEYRING") == "1" or config.get("token_store") == "file":
         return None
+    if config.refusal():
+        # The settings file (which may say token_store=file) was refused: do not guess
+        # the keyring; use the file store, which has its own checks.
+        return None
     try:
         import keyring
         from keyring.backends import fail
@@ -84,9 +88,9 @@ def _write_file(data: dict) -> None:
 
 
 def check_store() -> None:
-    """Raise CredentialsRefused now if the token would go to a file kx refuses."""
-    if _keyring() is None:
-        _read_file()
+    """Raise CredentialsRefused now if the token file is refused. Checked whatever
+    the backend: saving to the keyring also removes the token from the file."""
+    _read_file()
 
 
 def store_name() -> str:

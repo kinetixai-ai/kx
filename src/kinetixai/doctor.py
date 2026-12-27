@@ -145,7 +145,9 @@ def advice(ch: dict) -> list[str]:
         out.append(f"Library: {ch['library']['error']}")
     if not ch["paths"]["kx"]:
         out.append("kx is not on PATH. With pipx run `pipx ensurepath`, then open a new terminal.")
-    if not ch["auth"]["signed_in_token"]:
+    if ch["auth"].get("error"):
+        out.append(f"Token file: {ch['auth']['error']}")
+    elif not ch["auth"]["signed_in_token"]:
         out.append("Not logged in (only `kx ask` uses an account): create a token at "
                    f"{ch['endpoint']}/account/tokens/ and run `kx login`.")
     if not ch["extras"]["rag"]["installed"]:

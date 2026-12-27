@@ -354,17 +354,29 @@ def logout(
     ep = _endpoint(endpoint)
     token = auth.load(ep)
     revoked = False
+    failure = None
     if token and not local:
         try:
             with _client(ep) as client:
                 KinetixApi(ep, client, token).revoke_current()
             revoked = True
         except ApiError as exc:
-            if exc.status != 401:
-                output.warn(f"could not revoke the token on the server ({exc}). Revoke it at {config.redact_url(ep)}/account/tokens/.")
+            if exc.status != 401:  # 401: the server no longer knows the token, so it is not valid there
+                failure = str(exc)
+    # The local copy is always removed (the user asked to log out); a failed revoke
+    # is still an error, because the token may remain valid on the server.
     removed = auth.delete(ep)
     if os.environ.get("KX_TOKEN"):
         output.warn("KX_TOKEN is set in your environment; unset it too.")
+    if failure:
+        msg = (f"could not confirm the token was revoked on the server ({failure.rstrip('.')}); it may still be "
+               f"valid. The local copy was removed. Revoke it at {config.redact_url(ep)}/account/tokens/.")
+        if json_out:
+            output.emit_json({"ok": False, "error": msg, "endpoint": config.redact_url(ep), "revoked": False,
+                              "removed": removed})
+        else:
+            output.err.print(f"error: {msg}", soft_wrap=True, markup=False)
+        raise typer.Exit(code=1)
     if json_out:
         output.emit_json({"ok": True, "endpoint": config.redact_url(ep), "revoked": revoked, "removed": removed})
     elif not token:

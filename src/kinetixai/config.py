@@ -62,18 +62,34 @@ def refusal() -> str | None:
     return _refusal[-1] if _refusal else None
 
 
-# user:password (or a token) before a host, in a URL with a scheme ...
-_USERINFO_SCHEME = re.compile(r"(?P<pre>\b[a-zA-Z][a-zA-Z0-9+.\-]*://)[^\s/'\"<>]+@(?=[^\s@/?#'\"<>]+)")
+# A URL with a scheme, up to whitespace, a quote or an angle bracket.
+_SCHEME_URL = re.compile(r"(?P<pre>\b[a-zA-Z][a-zA-Z0-9+.\-]*://)(?P<rest>[^\s'\"<>]+)")
 # ... or without one ("u:pw@host"): needs a ':' before the '@', so plain e-mail addresses are left alone
 _USERINFO_BARE = re.compile(r"(?<![^\s'\"(<\[{=,])[^\s/?#'\"<>@:]+:[^\s/'\"<>]+@(?=[A-Za-z0-9\[])")
+_PORT_ONLY = re.compile(r"^[^:@]*:\d*$")
+
+
+def _mask_scheme_url(m) -> str:
+    """Hide user info in one scheme URL. The rule (documented in SECURITY.md):
+    the text before the first '/' after '://' is treated as the authority; if it
+    contains '@', or contains a ':' that is not just a port, the URL has user
+    info and everything up to the LAST '@' in the URL is hidden (so a password
+    with '/', '?', '#' or '@' is hidden whole). Otherwise an '@' later on is
+    part of the path or query (https://medium.com/@user) and is left alone."""
+    pre, rest = m.group("pre"), m.group("rest")
+    if "@" not in rest:
+        return m.group(0)
+    head = rest.split("/", 1)[0]  # '?' and '#' can be inside a password, so only '/' ends it here
+    if "@" in head or (":" in head and not _PORT_ONLY.match(head)):
+        return pre + "***@" + rest.rsplit("@", 1)[1]
+    return m.group(0)
 
 
 def mask(text: str) -> str:
     """Hide user:password (or a token in the user name) in URL-shaped tokens in
-    free text, with or without a scheme, up to the last '@' before the host
-    (urlsplit's rule, so a password with an unescaped '@' is hidden whole).
-    Other text, e-mail addresses and BibTeX '@entries' are left unchanged."""
-    text = _USERINFO_SCHEME.sub(lambda m: m.group("pre") + "***@", str(text))
+    free text, with or without a scheme. Other text, e-mail addresses, paths
+    like medium.com/@user and BibTeX '@entries' are left unchanged."""
+    text = _SCHEME_URL.sub(_mask_scheme_url, str(text))
     return _USERINFO_BARE.sub("***@", text)
 
 
@@ -83,8 +99,8 @@ def describe(value) -> str:
     #fragment, replaced by ***. Never the raw value."""
     v = str(value).strip()
     scheme, sep, rest = v.partition("://")
-    if not sep:
-        scheme, rest = "", v
+    if not sep or not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9+.\-]*", scheme):
+        scheme, sep, rest = "", "", v  # 'u:pw@https://h': no real scheme, so mask from the start
     # Everything up to the LAST '@' anywhere may be user info: a password can hold
     # '?', '#' or '/', so do this before looking for a query or fragment.
     if "@" in rest:
@@ -359,11 +375,11 @@ def read_private_bytes(path: Path, limit: int, follow: bool = False, strict: str
                 raise UnsafeFile(
                     f"({name}) can be changed by every OS user. Shared or Windows-mounted drives (CIFS, "
                     "drvfs) show every file that way: keep KX_DATA_DIR on a local disk. If you trust the "
-                    f"file, run `chmod 600 {name}` in kx's data directory (`kx doctor` shows it)")
+                    f"file, run `chmod 600 {name}` in its folder (`kx doctor` shows kx's folders)")
             if strict == "writable" and st.st_mode & 0o020:
                 # settings decide where kx sends text: a group member may have changed them
                 raise UnsafeFile(f"({name}) can be changed by the group. If you trust it, run "
-                                 f"`chmod 600 {name}` in kx's config directory")
+                                 f"`chmod 600 {name}` in its folder")
             if st.st_mode & 0o077:
                 try:
                     os.fchmod(fh.fileno(), 0o600)
@@ -371,7 +387,7 @@ def read_private_bytes(path: Path, limit: int, follow: bool = False, strict: str
                 except OSError:
                     if st.st_mode & 0o020:
                         raise UnsafeFile(f"({name}) can be changed by the group and could not be made "
-                                         f"private; run `chmod 600 {name}` in kx's data directory")
+                                         f"private; run `chmod 600 {name}` in its folder")
         if st.st_size > limit:
             raise UnsafeFile(f"is larger than {limit // (1024 * 1024)} MiB")
         try:

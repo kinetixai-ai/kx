@@ -114,9 +114,29 @@
   creates its temporary file and `.bak` owner-only with O_EXCL (a planted
   `.tmp` or `.bak` link is removed, not written through).
 - Embeddings must be finite numbers within ±1e6 (a huge value no longer
-  crashes `rag index`); Ollama answers over 64 MiB are refused; a damaged
-  index gives a clear "rebuild it" error. Masking finds user info up to the
-  last '@' even when a password contains '?', '#' or '/'.
+  crashes `rag index`); Ollama answers are read as a stream and cut off past
+  64 MiB (4 MiB for the model list); an index with invalid JSON or a
+  malformed structure is reported as damaged ("rebuild it"), never as empty
+  or a crash. Masking: in a URL with a scheme, the text before the first '/'
+  is the authority; if it has an '@' or a non-port ':', everything up to the
+  last '@' is hidden, so passwords with '/', '?', '#' or '@' are hidden
+  whole, while paths like https://medium.com/@user stay as they are. A value
+  with an '@' before its scheme ('u:pw@https://h') is masked from the start.
+- `kx rag ask` waits at most 120 s for Ollama's written answer and then
+  shows the passages, saying so (it waited up to 10 minutes before).
+- A config folder that other OS users can change is flagged with a warning,
+  but a `config.json` inside it that passes the file checks (this user's,
+  0600, not a link) is still used; this is deliberate (founder decision).
+- `kx logout` exits 1 when the server did not confirm the revoke (an
+  unreadable or empty answer, `ok` not true): the local token is still
+  removed, and kx says the server token may still be valid. A 204 or
+  `{"ok": true}` is success.
+- `kx login` checks the token file before sending the token, whatever the
+  store (saving to the keyring also cleans the file). When the settings file
+  is refused, kx does not guess the keyring: it uses the file store with its
+  checks. `kx doctor` shows why a token file was refused. `kx mcp --write`
+  keeps the client config's own mode, writes `.bak` 0600 and refuses client
+  configs over 4 MiB.
 - A rejected URL setting or environment value is never echoed: messages say
   "the value given" with a masked form (`***@host`, `?***`). Masking covers
   scheme-less values (`u:pw@host`) and passwords containing `@` (hidden up to

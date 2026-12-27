@@ -66,6 +66,25 @@ def _is_rate_limited(r: httpx.Response) -> bool:
     return r.status_code == 403 and r.headers.get("x-ratelimit-remaining") == "0"
 
 
+def send_capped(c: httpx.Client, method: str, url: str, max_bytes: int, *, source: str,
+                **kwargs: Any) -> httpx.Response:
+    """Like c.request, but the body is streamed and the request aborted as soon
+    as it passes max_bytes, so a huge answer is never held in memory."""
+    req = c.build_request(method, url, **kwargs)
+    r = c.send(req, stream=True)
+    try:
+        chunks, total = [], 0
+        for chunk in r.iter_bytes():
+            total += len(chunk)
+            if total > max_bytes:
+                raise SourceError(source, f"the answer is larger than {max_bytes // (1024 * 1024)} MiB; "
+                                          "kx stopped reading it.")
+            chunks.append(chunk)
+    finally:
+        r.close()
+    return httpx.Response(r.status_code, headers=r.headers, content=b"".join(chunks), request=req)
+
+
 def request(
     c: httpx.Client,
     method: str,
@@ -74,12 +93,14 @@ def request(
     source: str,
     retries: int = 2,
     allow_404: bool = False,
+    max_bytes: int | None = None,
     **kwargs: Any,
 ) -> httpx.Response | None:
     attempt = 0
     while True:
         try:
-            r = c.request(method, url, **kwargs)
+            r = (send_capped(c, method, url, max_bytes, source=source, **kwargs) if max_bytes
+                 else c.request(method, url, **kwargs))
         except httpx.TimeoutException:
             if attempt < retries:
                 attempt += 1

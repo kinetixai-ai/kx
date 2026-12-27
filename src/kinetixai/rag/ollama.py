@@ -35,7 +35,7 @@ def models(url: str, client: httpx.Client | None = None, why: list | None = None
     own = client is None
     c = client or globals()["client"](url, httpx.Timeout(2.0, connect=1.0))
     try:
-        r = c.get(url.rstrip("/") + "/api/tags")
+        r = net.send_capped(c, "GET", url.rstrip("/") + "/api/tags", MAX_TAGS_BYTES, source=SOURCE)
         if 300 <= r.status_code < 400 and why is not None:
             why.append(REDIRECTED)
         if r.status_code != 200:
@@ -45,8 +45,8 @@ def models(url: str, client: httpx.Client | None = None, why: list | None = None
         if not isinstance(models, list):
             return None  # not Ollama: treated as not running
         return [str(m.get("name", "")) for m in models if isinstance(m, dict)]
-    except (httpx.HTTPError, ValueError):
-        return None
+    except (httpx.HTTPError, ValueError, net.SourceError):
+        return None  # includes an over-size answer: not treated as a working Ollama
     finally:
         if own:
             c.close()
@@ -77,14 +77,14 @@ def _json(r: httpx.Response) -> dict:
 
 def embed(url: str, model: str, texts: list[str], client: httpx.Client) -> list[list[float]]:
     base = url.rstrip("/")
-    r = net.request(client, "POST", base + "/api/embed", source=SOURCE, allow_404=True, retries=0,
+    r = net.request(client, "POST", base + "/api/embed", source=SOURCE, allow_404=True, retries=0, max_bytes=MAX_RESPONSE_BYTES,
                     json={"model": model, "input": texts})
     if r is not None:
         return _vectors(_json(r).get("embeddings"), len(texts))
     # Ollama < 0.3 only has the single-prompt endpoint
     out = []
     for t in texts:
-        r = net.request(client, "POST", base + "/api/embeddings", source=SOURCE, retries=0,
+        r = net.request(client, "POST", base + "/api/embeddings", source=SOURCE, retries=0, max_bytes=MAX_RESPONSE_BYTES,
                         json={"model": model, "prompt": t})
         out += _vectors([_json(r).get("embedding")], 1)
     return out
@@ -92,7 +92,8 @@ def embed(url: str, model: str, texts: list[str], client: httpx.Client) -> list[
 
 MAX_VECTOR_VALUE = 1e6      # real embeddings are small; anything larger is not one
 MAX_VECTOR_DIM = 65536
-MAX_RESPONSE_BYTES = 64 * 1024 * 1024
+MAX_RESPONSE_BYTES = 64 * 1024 * 1024   # chat and embedding answers, enforced while streaming
+MAX_TAGS_BYTES = 4 * 1024 * 1024        # the model list
 
 
 def _number(x) -> bool:
@@ -116,7 +117,7 @@ def _vectors(value, want: int) -> list[list[float]]:
 
 
 def chat(url: str, model: str, messages: list[dict], client: httpx.Client) -> str:
-    r = net.request(client, "POST", url.rstrip("/") + "/api/chat", source=SOURCE, retries=0,
+    r = net.request(client, "POST", url.rstrip("/") + "/api/chat", source=SOURCE, retries=0, max_bytes=MAX_RESPONSE_BYTES,
                     json={"model": model, "messages": messages, "stream": False,
                           "options": {"temperature": 0.2}})
     msg = _json(r).get("message")

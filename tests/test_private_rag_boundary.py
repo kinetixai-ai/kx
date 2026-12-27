@@ -552,7 +552,7 @@ def test_agent_requests_never_reach_a_remote_ollama_unless_allowed(notes, monkey
     assert "secret" not in json.dumps(out) and "gpu.example" not in json.dumps(out)
     # The CLI keeps its behaviour, but never shows the password.
     cli_res = services.rag_ask("what does LoRA freeze?", llm=False)
-    assert cli_res["ollama_url"] == "http://gpu.example:11434"
+    assert cli_res["ollama_url"] == "http://***@gpu.example:11434"
 
 
 def test_allow_remote_ollama_is_a_boolean_setting():
@@ -1951,3 +1951,194 @@ def test_mcp_write_refuses_links_and_never_writes_through_planted_files(tmp_path
     bak = target.parent / "mcp.json.bak"
     assert not bak.is_symlink() and "SECRETW" in bak.read_text() and bak.stat().st_mode & 0o777 == 0o600
     assert target.stat().st_mode & 0o777 == 0o600 and "kinetixai" in target.read_text()
+
+
+# ── retest of 3e7133d: mask '/', pre-scheme '@', streamed caps, index shape, logout, keyring ──
+
+@pytest.mark.parametrize("text", ["see https://u:pa/MCANARY1@h.example x", "https://u:p/q/MCANARY1@h/x",
+                                  "https://kx_MCANARY1#@host", "https://u:pa?MCANARY1@h", "x https://u:p@MCANARY1@h"])
+def test_mask_hides_user_info_with_slashes_and_more(text):
+    assert "MCANARY1" not in config.mask(text)
+
+
+@pytest.mark.parametrize("text", ["https://medium.com/@user/post", "https://x.org:8080/a/b?e=a@b.org",
+                                  "https://github.com/a/b/commit/@x", "mail a.b@example.org", "@article{k,"])
+def test_mask_leaves_ordinary_urls_and_text_alone(text):
+    assert config.mask(text) == text
+
+
+def test_values_with_an_at_before_the_scheme_are_never_echoed(monkeypatch, capsys):
+    v = "u:PRECANARY@https://h.example"
+    assert "PRECANARY" not in config.describe(v)
+    outs = [runner.invoke(cli.app, ["config", "set", k, v]).output for k in ("endpoint", "ollama_url")]
+    monkeypatch.setenv("OLLAMA_HOST", v)
+    monkeypatch.setenv("KINETIXAI_ENDPOINT", v)
+    config.load()
+    outs.append(capsys.readouterr().err)
+    assert not any("PRECANARY" in o for o in outs)
+
+
+def test_ollama_answers_are_capped_while_streaming(monkeypatch):
+    import httpx
+    from kinetixai import net
+    from kinetixai.rag import ollama
+    monkeypatch.setattr(ollama, "MAX_RESPONSE_BYTES", 1000)
+    monkeypatch.setattr(ollama, "MAX_TAGS_BYTES", 1000)
+    pulled = []
+
+    def endless():
+        for _ in range(10_000):
+            pulled.append(1)
+            yield b'{"x": "' + b"a" * 100
+
+    t = httpx.MockTransport(lambda r: httpx.Response(200, content=endless()))
+    with httpx.Client(transport=t) as c:
+        with pytest.raises(net.SourceError, match="stopped reading"):
+            ollama.chat("http://localhost:1", "m", [], c)
+        assert len(pulled) < 20                                    # aborted early, not read to the end
+        pulled.clear()
+        with pytest.raises(net.SourceError):
+            ollama.embed("http://localhost:1", "m", ["x"], c)
+        pulled.clear()
+        from conftest import REAL_OLLAMA_MODELS                      # conftest fakes ollama.models
+        assert REAL_OLLAMA_MODELS("http://localhost:1", client=c) is None and len(pulled) < 20
+
+
+@pytest.mark.parametrize("bad", [
+    "{not json", "[]", '{"docs": 5, "chunks": []}', '{"docs": [], "chunks": [{"doc": 0, "text": "x"}]}',
+    '{"docs": [{"key": "k"}], "chunks": [{"doc": 0, "text": "x"}]}',
+    '{"docs": [{"key": "k", "title": "t"}], "chunks": [{"doc": "0", "text": "x"}]}',
+    '{"docs": [{"key": "k", "title": "t"}], "chunks": [{"doc": 0}]}',
+    '{"docs": [{"key": "k", "title": "t"}], "chunks": [{"doc": 0, "text": "x", "v": 5}]}',
+])
+def test_a_damaged_index_is_a_clear_error_everywhere(bad):
+    p = rag_index.index_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(bad)
+    p.chmod(0o600) if POSIX else None
+    with pytest.raises(rag_index.RagError, match="damaged"):
+        services.rag_ask("x", llm=False)
+    res = runner.invoke(cli.app, ["rag", "ask", "x"])
+    assert res.exit_code == 1 and "damaged" in res.stderr and "Traceback" not in res.output
+    summary = rag_index.build(embeddings=False)                      # rebuilding works and says so
+    assert any("damaged" in w for w in summary["warnings"])
+
+
+@pytest.mark.parametrize("status, body, ok", [
+    (200, b"", False), (200, b"<html>", False), (200, b"{}", False), (200, b'{"ok": false}', False),
+    (200, b'{"ok": true}', True), (204, b"", True), (500, b"{}", False),
+])
+def test_logout_exit_code_says_whether_the_token_was_revoked(mock_http, monkeypatch, status, body, ok):
+    import httpx
+    from kinetixai import auth
+    mock_http(lambda r: httpx.Response(status, content=body))
+    monkeypatch.setenv("KX_NO_KEYRING", "1")
+    auth.save("https://kinetixai.ai", "kx_" + "s" * 40)
+    res = runner.invoke(cli.app, ["logout"])
+    assert (res.exit_code == 0) is ok, res.output
+    assert auth.load("https://kinetixai.ai") is None                  # the local copy is always removed
+    if not ok:
+        assert "may still be valid" in res.output
+
+
+class _FakeKeyring:
+    priority = 1
+
+    def __init__(self):
+        self.store = {}
+
+    def set_password(self, s, k, v):
+        self.store[(s, k)] = v
+
+    def get_password(self, s, k):
+        return self.store.get((s, k))
+
+    def delete_password(self, s, k):
+        self.store.pop((s, k), None)
+
+
+@pytest.mark.skipif(not POSIX, reason="POSIX modes")
+def test_login_with_a_keyring_still_checks_the_token_file_first(mock_http, monkeypatch):
+    import httpx
+    from kinetixai import auth
+    seen = mock_http(lambda r: httpx.Response(200, json={"user": {"email": "r@example.org"}}))
+    kr = _FakeKeyring()
+    monkeypatch.setattr(auth, "_keyring", lambda: kr)
+    _creds("world-writable")
+    res = runner.invoke(cli.app, ["login", "--token-stdin"], input="kx_" + "t" * 40 + "\n")
+    assert res.exit_code != 0 and "token file" in res.stderr
+    assert seen == [] and kr.store == {}
+
+
+@pytest.mark.skipif(not POSIX, reason="POSIX modes")
+def test_doctor_shows_why_the_token_file_was_refused():
+    _creds("world-writable")
+    data = json.loads(runner.invoke(cli.app, ["doctor", "--offline", "--json"]).stdout)
+    assert "token file" in data["auth"].get("error", "") and any("Token file:" in a for a in data["advice"])
+
+
+@pytest.mark.skipif(not POSIX, reason="POSIX modes")
+def test_a_refused_settings_file_does_not_switch_to_the_keyring(monkeypatch):
+    import sys
+    import types
+    from kinetixai import auth
+    monkeypatch.delenv("KX_NO_KEYRING", raising=False)
+    # a working fake keyring, so only the refusal can make kx skip it
+    fail = types.SimpleNamespace(Keyring=type("FailKeyring", (), {}))
+    fake = types.ModuleType("keyring")
+    fake.get_keyring = lambda: _FakeKeyring()
+    monkeypatch.setitem(sys.modules, "keyring", fake)
+    monkeypatch.setitem(sys.modules, "keyring.backends", types.SimpleNamespace(fail=fail))
+    monkeypatch.setitem(sys.modules, "keyring.backends.fail", fail)
+    assert auth._keyring() is not None                                # trusted settings: keyring used
+    p = config.config_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text('{"token_store": "file"')                          # refused: invalid JSON
+    p.chmod(0o600)
+    config.load()
+    assert auth._keyring() is None
+
+
+@pytest.mark.skipif(not POSIX, reason="POSIX modes")
+def test_mcp_write_backup_is_owner_only_and_size_is_capped(tmp_path, monkeypatch):
+    from kinetixai import mcp_server
+    f = tmp_path / "mcp.json"
+    f.write_text(json.dumps({"mcpServers": {"o": {"command": "x", "env": {"K": "SECRET"}}}}))
+    f.chmod(0o644)
+    assert runner.invoke(cli.app, ["mcp", "--config", "cursor", "--write", "--file", str(f)]).exit_code == 0
+    assert (tmp_path / "mcp.json.bak").stat().st_mode & 0o777 == 0o600
+    assert f.stat().st_mode & 0o777 == 0o644                              # the client's own mode is kept
+    monkeypatch.setattr(mcp_server, "MAX_CLIENT_CONFIG_BYTES", 10)
+    res = runner.invoke(cli.app, ["mcp", "--config", "cursor", "--write", "--file", str(f), "--private-rag"])
+    assert res.exit_code == 1 and "larger than" in res.stderr
+
+
+
+def test_a_stalled_ollama_answer_gives_up_with_a_stated_timeout(notes, monkeypatch):
+    import httpx
+    from kinetixai.rag import ollama
+    root, _ = notes
+    rag_index.build(extra_paths=[str(root)], embeddings=False)
+    monkeypatch.setattr(ollama, "models", lambda u, client=None, why=None: ["llama3.1:latest"])
+
+    def stall(request):
+        raise httpx.ReadTimeout("stalled", request=request)
+    seen_timeouts = []
+    real_client = ollama.client
+    monkeypatch.setattr(ollama, "client", lambda u, timeout: seen_timeouts.append(timeout) or
+                        httpx.Client(transport=httpx.MockTransport(stall)))
+    res = services.rag_ask("what does LoRA freeze?")
+    assert res["answer"] is None and res["passages"] and "within 120 s" in res["note"]
+    assert seen_timeouts and seen_timeouts[-1].read == rag_index.ANSWER_TIMEOUT == 120.0
+
+
+@pytest.mark.skipif(not POSIX, reason="POSIX modes")
+def test_world_writable_config_message_names_its_folder_not_the_data_folder(capsys):
+    p = config.config_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text("{}")
+    p.chmod(0o666)
+    config._warned.clear()
+    config.load()
+    err = capsys.readouterr().err
+    assert "chmod 600 config.json" in err and "data directory" not in err

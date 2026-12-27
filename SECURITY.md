@@ -23,6 +23,13 @@ What kx does to keep you safe:
   the token file (`credentials.json`). On Windows there is no owner check and
   symbolic links are followed: keep `KX_DATA_DIR` and `KX_CONFIG_DIR` inside
   your own user profile.
+- If kx's config folder can be changed by other OS users, kx warns but still
+  uses a `config.json` there that passes its own checks. Make the folder
+  private (`chmod 700`) on shared machines.
+- Credentials in URLs are masked wherever kx prints them. In a URL with a
+  scheme, the text before the first '/' is taken as the authority: if it has
+  an '@' or a ':' that is not a port, everything up to the last '@' is hidden.
+  Rejected values are never echoed; kx shows a masked form instead.
 - `kx mcp --config <client> --write` refuses a client config that is a
   symbolic link (it would replace the link with a file); pass `--file` with
   the real path. Its temporary file and `.bak` copy are created owner-only.

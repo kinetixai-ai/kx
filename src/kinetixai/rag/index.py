@@ -22,6 +22,7 @@ VERSION = 1
 EMBED_BATCH = 32
 MAX_INDEX_BYTES = 256 * 1024 * 1024    # refuse to load (or write) a larger index.json
 MAX_FILE_BYTES = 64 * 1024 * 1024      # skip larger files when indexing
+ANSWER_TIMEOUT = 120.0                 # seconds to wait for Ollama's written answer
 MAX_CHUNKS = 50_000                    # stop adding passages beyond this (keeps the index under the cap)
 SYSTEM = (
     "You answer questions about research papers using only the numbered passages provided. "
@@ -62,6 +63,8 @@ def _hash(text: str) -> str:
 
 
 def _refused(reason: str) -> str:
+    if reason.startswith("is damaged"):
+        return f"the RAG index {reason}. Rebuild it: kx rag index (nothing from the old index is reused)."
     # No path: the message can reach an agent. Do not suggest a plain
     # `kx rag index` as the fix as if it repaired this index: build() never
     # reuses a refused index's folders or embeddings, but say so plainly.
@@ -84,8 +87,37 @@ def _read_index() -> tuple[dict | None, str | None]:
     try:
         data = json.loads(raw.decode("utf-8"))
     except ValueError:
-        return None, None
-    return (data if isinstance(data, dict) else None), None
+        return None, "is damaged (not valid JSON)"
+    why = _shape_problem(data)
+    if why:
+        return None, f"is damaged ({why})"
+    return data, None
+
+
+def _shape_problem(data) -> str | None:
+    """What is wrong with an index's structure, or None. Every field retrieve()
+    and build() touch is checked, so a damaged or edited index is a clear error,
+    not a KeyError or IndexError."""
+    if not isinstance(data, dict):
+        return "not a JSON object"
+    docs, chunks, paths = data.get("docs", []), data.get("chunks", []), data.get("paths", [])
+    if not isinstance(docs, list) or not isinstance(chunks, list) or not isinstance(paths, list):
+        return "docs, chunks and paths must be lists"
+    if not all(isinstance(p, str) for p in paths):
+        return "a path is not text"
+    for d in docs:
+        if not (isinstance(d, dict) and isinstance(d.get("key"), str) and isinstance(d.get("title"), str)
+                and (d.get("path") is None or isinstance(d.get("path"), str))):
+            return "a document entry is malformed"
+    for c in chunks:
+        if not (isinstance(c, dict) and isinstance(c.get("text"), str) and isinstance(c.get("doc"), int)
+                and not isinstance(c.get("doc"), bool) and 0 <= c["doc"] < len(docs)
+                and (c.get("v") is None or isinstance(c.get("v"), str))
+                and (c.get("page") is None or (isinstance(c.get("page"), int) and not isinstance(c.get("page"), bool)))):
+            return "a passage entry is malformed"
+    if data.get("embed_model") is not None and not isinstance(data.get("embed_model"), str):
+        return "embed_model is not text"
+    return None
 
 
 def load_index(strict: bool = False) -> dict | None:
@@ -346,21 +378,6 @@ def build(extra_paths: list[str] | None = None, embeddings: bool | None = None,
     }
 
 
-def _redact(url: str) -> str:
-    """The URL without user:password, for anything shown or returned."""
-    from urllib.parse import urlsplit
-    try:
-        p = urlsplit(url)
-        if p.username is not None or p.password is not None:
-            host = p.hostname or ""
-            if ":" in host:
-                host = f"[{host}]"
-            return p._replace(netloc=host + (f":{p.port}" if p.port else "")).geturl()
-    except ValueError:
-        return "(invalid URL)"
-    return url
-
-
 def ollama_allowed(cfg: dict, confined: bool = False) -> bool:
     """Question, passage and document text go to Ollama only when it is on this
     machine, unless the user set allow_remote_ollama. The same rule for agents
@@ -455,7 +472,7 @@ def ask(question: str, k: int = 5, llm: bool = True, model: str | None = None, c
     url = cfg["ollama_url"]
     sent: list = []  # what went to Ollama: decides "local", not whether it worked
     passages, mode = retrieve(question, k, confined=confined, sent=sent, cfg=cfg)  # one config for the whole ask
-    shown = "Ollama" if confined else f"Ollama at {_redact(url)}"
+    shown = "Ollama" if confined else f"Ollama at {config.redact_url(url)}"
     result = {
         "question": question,
         "answer": None,
@@ -466,7 +483,7 @@ def ask(question: str, k: int = 5, llm: bool = True, model: str | None = None, c
         "note": None,
     }
     if not confined:  # the agent never gets the URL (it can hold user:password)
-        result["ollama_url"] = _redact(url)
+        result["ollama_url"] = config.redact_url(url)
 
     def done(r: dict) -> dict:
         # True only when no text went to a non-local Ollama: a request that was sent
@@ -511,9 +528,13 @@ def ask(question: str, k: int = 5, llm: bool = True, model: str | None = None, c
     ]
     sent.append("question and passages")
     try:
-        with ollama.client(url, httpx.Timeout(600.0, connect=5.0)) as cl:
+        with ollama.client(url, httpx.Timeout(ANSWER_TIMEOUT, connect=5.0)) as cl:
             result["answer"] = ollama.chat(url, model, messages, cl) or None
         result["model"] = model
     except net.SourceError as exc:
-        result["note"] = f"{str(exc).replace(url, _redact(url))} Showing passages instead."
+        if "timed out" in str(exc):
+            result["note"] = (f"Ollama did not answer within {int(ANSWER_TIMEOUT)} s, so here are the best "
+                              "passages.")
+        else:
+            result["note"] = f"{str(exc).replace(url, config.redact_url(url))} Showing passages instead."
     return done(result)

@@ -448,6 +448,9 @@ def default_config_file(client: str) -> Path | None:
     return None
 
 
+MAX_CLIENT_CONFIG_BYTES = 4 * 1024 * 1024
+
+
 def _write_new(path: Path, data: bytes) -> None:
     """Write a fresh file: an old file or a link at `path` is removed first, and the
     new one is created owner-only with O_EXCL, so nothing else can be written
@@ -486,6 +489,9 @@ def write_config(client: str, file: Path | str | None = None, cmd: str | None = 
     if existed:
         if not path.is_file():
             raise ConfigWriteError(f"{path} is not a file.")
+        if path.stat().st_size > MAX_CLIENT_CONFIG_BYTES:
+            raise ConfigWriteError(f"{path} is larger than {MAX_CLIENT_CONFIG_BYTES // (1024 * 1024)} MiB; "
+                                   "left it unchanged. Paste the snippet by hand.")
         original = path.read_text(encoding="utf-8")
         if original.strip():
             try:
@@ -507,8 +513,7 @@ def write_config(client: str, file: Path | str | None = None, cmd: str | None = 
         path.parent.mkdir(parents=True, exist_ok=True)
         if existed:
             backup = path.with_name(path.name + ".bak")
-            _write_new(backup, original.encode("utf-8"))  # never through a planted link
-            shutil.copymode(path, backup)
+            _write_new(backup, original.encode("utf-8"))  # owner-only, never through a planted link
         tmp = path.with_name(path.name + ".tmp")
         _write_new(tmp, (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
         if existed:

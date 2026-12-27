@@ -53,6 +53,7 @@ class KinetixApi:
             # Never follow a redirect: the request carries the token and maybe the question.
             r = self.client.request(method, f"{self.endpoint}{path}", headers=self._headers(),
                                     follow_redirects=False, **kwargs)
+            self.last_status = r.status_code
         except httpx.TimeoutException:
             raise ApiError(f"{self.shown} timed out. Try again in a moment.")
         except (httpx.InvalidURL, httpx.UnsupportedProtocol, ValueError):
@@ -108,4 +109,8 @@ class KinetixApi:
 
     def revoke_current(self) -> dict:
         """DELETE /api/auth/tokens?id=current: a token revoking itself."""
-        return self._call("DELETE", "/api/auth/tokens", params={"id": "current"})
+        data = self._call("DELETE", "/api/auth/tokens", params={"id": "current"})
+        confirmed = getattr(self, "last_status", None) == 204 or data.get("ok") is True or data.get("revoked") is True
+        if not confirmed:
+            raise ApiError(f"{self.shown} did not confirm that the token was revoked; it may still be valid.")
+        return data
