@@ -101,7 +101,7 @@ def _plant(doc: dict, text: str) -> None:
     p = rag_index.index_path()
     idx = json.loads(p.read_text())
     idx["docs"].append(doc)
-    idx["chunks"].append({"doc": len(idx["docs"]) - 1, "page": None, "text": text, "h": "x"})
+    idx["chunks"].append({"doc": len(idx["docs"]) - 1, "page": None, "text": text, "h": rag_index._hash(text)})
     p.write_text(json.dumps(idx))
 
 
@@ -2268,8 +2268,8 @@ def _index_with(chunks, docs=None):
 @pytest.mark.parametrize("chunk", [
     {"doc": 0, "text": "x", "v": "AAAAAA=="},                              # v without h
     {"doc": 0, "text": "x", "v": "AAAAAA==", "h": 5},                      # h not text
-    {"doc": 0, "text": "x", "v": "!!notb64", "h": "a"},                    # not base64
-    {"doc": 0, "text": "x", "v": "QUJD", "h": "a"},                        # 3 bytes: not whole floats
+    {"doc": 0, "text": "x", "v": "!!notb64", "h": rag_index._hash("x")},                    # not base64
+    {"doc": 0, "text": "x", "v": "QUJD", "h": rag_index._hash("x")},                        # 3 bytes: not whole floats
 ])
 def test_index_vectors_and_hashes_are_validated(chunk):
     _index_with([chunk])
@@ -2284,7 +2284,7 @@ def test_mixed_dimensions_in_an_index_are_damaged():
     from array import array
     v2 = base64.b64encode(array("f", [1.0, 0.0]).tobytes()).decode()
     v3 = base64.b64encode(array("f", [1.0, 0.0, 0.0]).tobytes()).decode()
-    _index_with([{"doc": 0, "text": "x", "v": v2, "h": "a"}, {"doc": 0, "text": "y", "v": v3, "h": "b"}])
+    _index_with([{"doc": 0, "text": "x", "v": v2, "h": rag_index._hash("x")}, {"doc": 0, "text": "y", "v": v3, "h": rag_index._hash("y")}])
     with pytest.raises(rag_index.RagError, match="different dimensions"):
         services.rag_ask("x", llm=False)
 

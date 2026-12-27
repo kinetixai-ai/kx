@@ -2,11 +2,13 @@
 and errors that say which service failed and what to do about it."""
 from __future__ import annotations
 
+import threading
 import time
 import zlib
 from email.utils import parsedate_to_datetime
 from typing import Any
 
+import httpcore
 import httpx
 
 from . import __version__
@@ -34,6 +36,82 @@ class EncodingRefused(httpx.DecodingError):
     stacked encodings): refused rather than decoded without a size limit."""
 
 
+# The deadline of the request this thread is sending (or reading the body of).
+# The socket layer below bounds every connect, TLS handshake, read and write by
+# what is left of it, so headers or a proxy's CONNECT reply dribbled one line
+# at a time cannot outlast it (httpx timeouts are per operation).
+_active = threading.local()
+
+
+def _left(timeout: float | None, exc=httpcore.ReadTimeout) -> float | None:
+    at = getattr(_active, "at", None)
+    if at is None:
+        return timeout
+    left = at - time.monotonic()
+    if left <= 0:
+        raise exc("took too long in total")
+    return left if timeout is None else min(timeout, left)
+
+
+class _DeadlineStream(httpcore.NetworkStream):
+    def __init__(self, inner: httpcore.NetworkStream):
+        self.inner = inner
+
+    def read(self, max_bytes: int, timeout: float | None = None) -> bytes:
+        return self.inner.read(max_bytes, _left(timeout))
+
+    def write(self, buffer: bytes, timeout: float | None = None) -> None:
+        self.inner.write(buffer, _left(timeout, httpcore.WriteTimeout))
+
+    def close(self) -> None:
+        self.inner.close()
+
+    def start_tls(self, ssl_context, server_hostname=None, timeout=None):
+        return _DeadlineStream(self.inner.start_tls(ssl_context, server_hostname, _left(timeout, httpcore.ConnectTimeout)))
+
+    def get_extra_info(self, info: str):
+        return self.inner.get_extra_info(info)
+
+
+class _DeadlineBackend(httpcore.NetworkBackend):
+    def __init__(self, inner: httpcore.NetworkBackend):
+        self.inner = inner
+
+    def connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):
+        return _DeadlineStream(self.inner.connect_tcp(host, port, _left(timeout, httpcore.ConnectTimeout),
+                                                      local_address, socket_options))
+
+    def connect_unix_socket(self, path, timeout=None, socket_options=None):
+        return _DeadlineStream(self.inner.connect_unix_socket(path, _left(timeout, httpcore.ConnectTimeout),
+                                                              socket_options))
+
+    def sleep(self, seconds: float) -> None:
+        self.inner.sleep(seconds)
+
+
+def _bound_sockets(t) -> None:
+    """Put the socket layer of an httpx transport (its connection pool or proxy)
+    under the active deadline. Transports without one (tests) are left alone."""
+    pool = getattr(t, "_pool", None)
+    backend = getattr(pool, "_network_backend", None)
+    if backend is not None and not isinstance(backend, _DeadlineBackend):
+        pool._network_backend = _DeadlineBackend(backend)
+
+
+class _During:
+    """Sets the active deadline for this thread while a block runs."""
+
+    def __init__(self, at: float | None):
+        self.at = at
+
+    def __enter__(self):
+        self.prev = getattr(_active, "at", None)
+        _active.at = self.at
+
+    def __exit__(self, *exc):
+        _active.at = self.prev
+
+
 _DECODERS = {"gzip": 16 + zlib.MAX_WBITS, "x-gzip": 16 + zlib.MAX_WBITS, "deflate": zlib.MAX_WBITS}
 
 
@@ -59,7 +137,17 @@ class _CappedStream(httpx.SyncByteStream):
         if self.encoding:
             wbits = _DECODERS[self.encoding]
             d = zlib.decompressobj(wbits)
-        for chunk in self.inner:
+        it = iter(self.inner)
+        while True:
+            try:
+                with _During(self.deadline_at):
+                    chunk = next(it)
+            except StopIteration:
+                break
+            except httpx.TimeoutException:
+                if self.deadline_at is not None and time.monotonic() >= self.deadline_at - 0.05:
+                    raise DeadlineExceeded("took too long in total", request=self.request)
+                raise
             raw += len(chunk)
             if raw > self.max_bytes:
                 raise self._too_large()
@@ -102,17 +190,26 @@ class CappedTransport(httpx.BaseTransport):
     """Wraps a transport: asks for gzip/deflate or nothing, refuses any other
     content encoding, decodes the body itself with a cap on the DECODED size
     (and the raw size), and enforces a total deadline from the request until
-    the body is read (headers included, so an empty body is checked too). Each
-    redirect hop and retry is its own request with its own deadline."""
+    the body is read. The deadline bounds every socket operation underneath
+    (connect, a proxy's CONNECT reply, TLS, headers, body), so a server that
+    dribbles its headers cannot outlast it. Each redirect hop and retry is its
+    own request with its own deadline."""
 
     def __init__(self, inner: httpx.BaseTransport, max_bytes: int, deadline: float | None):
         self.inner, self.max_bytes, self.deadline = inner, max_bytes, deadline
+        _bound_sockets(inner)
 
     def handle_request(self, request):
         start = time.monotonic()
         request.headers["Accept-Encoding"] = "gzip, deflate"
-        r = self.inner.handle_request(request)
         deadline_at = start + self.deadline if self.deadline else None
+        try:
+            with _During(deadline_at):
+                r = self.inner.handle_request(request)
+        except httpx.TimeoutException:
+            if deadline_at is not None and time.monotonic() >= deadline_at - 0.05:
+                raise DeadlineExceeded("took too long in total", request=request)
+            raise
         enc = (r.headers.get("content-encoding") or "").strip().lower()
         if enc in ("", "identity"):
             enc = None

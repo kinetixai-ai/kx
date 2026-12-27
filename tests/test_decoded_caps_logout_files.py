@@ -421,3 +421,227 @@ def test_describe_and_warnings_strip_c1_and_bidi(ch, capsys):
     assert ch not in out
     config._warn(f"bad value a{ch}b")
     assert ch not in capsys.readouterr().err
+
+
+# --- rc4 black-box round: socket-level deadline, '@' after the host, vectors, rag status ---------
+
+import socket
+import threading
+import time
+
+
+def _drip_server(mode):
+    """A loopback server that sends one small piece every 0.2 s, for ever."""
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    s.listen(8)
+    conns = []
+
+    def handle(c):
+        try:
+            c.recv(65536)
+            first = {"headers": b"HTTP/1.1 200 OK\r\n", "connect": b"HTTP/1.1 200 Connection established\r\n",
+                     "body": b"HTTP/1.1 200 OK\r\nContent-Length: 100000\r\n\r\n",
+                     "stall": b"HTTP/1.1 200 OK\r\nContent-Length: 100000\r\n\r\nabc"}[mode]
+            c.sendall(first)
+            if mode == "stall":  # then nothing at all: only a bounded read can end it
+                time.sleep(30)
+                return
+            for i in range(300):
+                time.sleep(0.2)
+                c.sendall(b"a" if mode == "body" else b"X-A%d: b\r\n" % i)
+        except OSError:
+            pass
+        finally:
+            c.close()
+
+    def loop():
+        while True:
+            try:
+                c, _ = s.accept()
+            except OSError:
+                return
+            conns.append(c)
+            threading.Thread(target=handle, args=(c,), daemon=True).start()
+    threading.Thread(target=loop, daemon=True).start()
+    return s, s.getsockname()[1], conns
+
+
+@pytest.mark.parametrize("mode", ["headers", "body"])
+def test_dribbled_headers_or_body_cannot_outlast_the_deadline(mode):
+    s, port, _ = _drip_server(mode)
+    try:
+        t0 = time.monotonic()
+        with REAL_NET_CLIENT(direct=True, deadline=1.0) as c, pytest.raises(net.DeadlineExceeded):
+            c.get(f"http://127.0.0.1:{port}/")
+        assert time.monotonic() - t0 < 3.0
+    finally:
+        s.close()
+
+
+def test_a_stalled_body_ends_at_the_deadline_not_the_read_timeout():
+    s, port, _ = _drip_server("stall")
+    try:
+        t0 = time.monotonic()
+        with REAL_NET_CLIENT(direct=True, timeout=20.0, deadline=1.0) as c, pytest.raises(net.DeadlineExceeded):
+            with c.stream("GET", f"http://127.0.0.1:{port}/") as r:
+                for _ in r.iter_bytes():
+                    pass
+        assert time.monotonic() - t0 < 3.0
+    finally:
+        s.close()
+
+
+def test_a_proxy_dribbling_its_connect_reply_cannot_outlast_the_deadline(monkeypatch):
+    s, port, conns = _drip_server("connect")
+    monkeypatch.setenv("HTTPS_PROXY", f"http://127.0.0.1:{port}")
+    try:
+        t0 = time.monotonic()
+        with REAL_NET_CLIENT(deadline=1.0) as c, pytest.raises(net.SourceError, match="took too long in total"):
+            net.request(c, "GET", "https://kx-test.invalid/", source="Test", retries=3)
+        assert time.monotonic() - t0 < 3.0 and len(conns) == 1  # not retried
+    finally:
+        s.close()
+
+
+def test_whoami_and_doctor_stop_at_their_deadlines_on_dribbled_headers(monkeypatch):
+    from kinetixai import doctor
+    s, port, _ = _drip_server("headers")
+    monkeypatch.setattr(net, "client", REAL_NET_CLIENT)
+    monkeypatch.setattr(cli, "API_DEADLINE", 1.0)
+    monkeypatch.setattr(doctor, "PROBE_DEADLINE", 1.0)
+    monkeypatch.setattr(doctor, "PROBES", [("KinetixAI", None)])
+    monkeypatch.setenv("KINETIXAI_ENDPOINT", f"http://127.0.0.1:{port}")
+    monkeypatch.setenv("KX_TOKEN", "kx_" + "w" * 40)
+    try:
+        t0 = time.monotonic()
+        res = runner.invoke(cli.app, ["whoami", "--json"])
+        assert res.exit_code != 0 and time.monotonic() - t0 < 4.0
+        assert "too long in total" in res.output
+        t0 = time.monotonic()
+        checks = doctor.run()["network"]
+        assert time.monotonic() - t0 < 4.0
+        assert checks[0]["ok"] is False and checks[0]["error"] == "DeadlineExceeded"
+    finally:
+        s.close()
+
+
+@pytest.mark.parametrize("value", ["https://u:1234/D4CANARY@127.0.0.1:9", "https://AbC/D4CANARY@127.0.0.1:9",
+                                   "http://localhost:8080/a@b"])
+def test_an_at_after_the_host_is_refused_before_any_connection(value, mock_http, monkeypatch):
+    from kinetixai import urls
+    assert urls.problem(value) and urls.problem(value, userinfo=True)
+    assert urls.host(value) is None and not urls.is_loopback(value)
+    seen = mock_http(lambda r: httpx.Response(200, json={"user": None}))
+    monkeypatch.setenv("KINETIXAI_ENDPOINT", value)
+    monkeypatch.setenv("KX_TOKEN", "kx_" + "z" * 40)
+    outputs = []
+    for args in (["whoami"], ["whoami", "--json"], ["ask", "q"], ["logout"], ["doctor", "--json"]):
+        res = runner.invoke(cli.app, args)
+        outputs.append(res.output)
+        assert "D4CANARY" not in res.output, args
+        assert not [r for r in seen if r.url.host != "127.0.0.1" and "arxiv" not in str(r.url)
+                    and r.url.host not in ("api.semanticscholar.org", "api.openalex.org", "huggingface.co",
+                                           "api.github.com", "export.arxiv.org")], args
+        assert not [r for r in seen if r.url.host in ("u", "abc", "localhost", "127.0.0.1")], args
+    assert "after the host" in outputs[0]
+
+
+def _vec(values):
+    import base64
+    from array import array
+    return base64.b64encode(array("f", values).tobytes()).decode()
+
+
+def _write_index(chunks):
+    from kinetixai.rag import index
+    p = index.index_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps({"docs": [{"key": "k", "title": "t"}], "chunks": chunks, "paths": [],
+                             "embed_model": "m"}))
+    if POSIX:
+        p.chmod(0o600)
+
+
+@pytest.mark.parametrize("v, why", [
+    (_vec([float("nan"), 1.0]), "not a finite number"), (_vec([float("inf"), 1.0]), "not a finite number"),
+    (_vec([float("-inf"), 1.0]), "not a finite number"), (_vec([0.0, 0.0]), "all zeros"),
+    ("", "empty"),
+])
+def test_bad_stored_vectors_are_damage_and_rag_status_says_so(v, why):
+    from kinetixai.rag import index
+    from kinetixai import services
+    _write_index([{"doc": 0, "text": "x", "v": v, "h": index._hash("x")}])
+    with pytest.raises(index.RagError, match=why):
+        services.rag_ask("x", llm=False)
+    res = runner.invoke(cli.app, ["rag", "status", "--json"])
+    out = json.loads(res.stdout)
+    assert res.exit_code == 1 and out["ok"] is False and out["index"] is None and why in out["error"]
+    res = runner.invoke(cli.app, ["rag", "status"])
+    assert res.exit_code == 1 and "damaged" in res.stderr and "No index yet" not in res.output
+
+
+def test_rag_status_on_a_refused_or_missing_index():
+    res = runner.invoke(cli.app, ["rag", "status", "--json"])
+    assert res.exit_code == 0 and json.loads(res.stdout) == {"index": None}
+    _write_index([{"doc": 0, "text": "x"}])
+    res = runner.invoke(cli.app, ["rag", "status", "--json"])
+    assert res.exit_code == 0 and json.loads(res.stdout)["index"]["chunks"] == 1
+    from kinetixai.rag import index
+    index.index_path().write_text("{not json")
+    assert runner.invoke(cli.app, ["rag", "status"]).exit_code == 1
+
+
+def test_a_passage_whose_hash_does_not_match_is_damage():
+    from kinetixai.rag import index
+    from kinetixai import services
+    _write_index([{"doc": 0, "text": "x", "v": _vec([1.0, 0.0]), "h": index._hash("other text")}])
+    with pytest.raises(index.RagError, match="does not match its stored hash"):
+        services.rag_ask("x", llm=False, confined=True)
+
+
+@pytest.mark.parametrize("q", [[float("nan"), 1.0], [0.0, 0.0], [float("inf"), 0.0], []])
+def test_a_bad_query_vector_falls_back_to_keywords_with_a_note(q, monkeypatch):
+    from kinetixai.rag import index, ollama
+    monkeypatch.setattr(ollama, "models", lambda url, client=None, why=None: ["m"])
+    monkeypatch.setattr(ollama, "embed", lambda url, model, texts, c: [q])
+    idx = {"docs": [{"key": "k", "title": "t"}], "embed_model": "m", "paths": [],
+           "chunks": [{"doc": 0, "text": "attention", "v": _vec([1.0, 0.0]), "h": index._hash("attention")}]}
+    sent = []
+    out, mode = index.retrieve("attention", idx=idx, sent=sent, cfg={"ollama_url": "http://localhost:11434"})
+    assert mode == "bm25" and any(s.startswith("fallback:") for s in sent)
+
+
+def test_an_empty_zero_or_non_finite_new_embedding_is_not_stored():
+    from kinetixai.rag import index
+    for vec in ([], [0.0, 0.0], [float("nan"), 1.0], [float("inf"), 1.0]):
+        with pytest.raises(net.SourceError):
+            index._pack(vec)
+
+
+def test_the_ollama_model_list_is_capped_at_1_mib(monkeypatch):
+    from kinetixai.rag import ollama
+    from conftest import REAL_OLLAMA_MODELS
+    asked = []
+    real = ollama.client
+
+    def spy(url, timeout, deadline=None, max_bytes=None):
+        asked.append((deadline, max_bytes))
+        return real(url, timeout, deadline=deadline, max_bytes=max_bytes)
+    monkeypatch.setattr(ollama, "client", spy)
+    REAL_OLLAMA_MODELS("http://127.0.0.1:9")  # nothing listens: only the client's caps matter
+    assert asked == [(ollama.TAGS_DEADLINE, ollama.MAX_TAGS_BYTES)] and ollama.MAX_TAGS_BYTES == 1024 * 1024
+    big = json.dumps({"models": [{"name": "m" * 100}] * 20_000}).encode()  # about 2 MiB
+    t = httpx.MockTransport(lambda r: httpx.Response(200, content=big))
+    with httpx.Client(transport=t) as c:
+        assert REAL_OLLAMA_MODELS("http://127.0.0.1:9", client=c) is None
+
+
+def test_logout_with_kx_token_says_which_token_was_revoked(mock_http, monkeypatch):
+    mock_http(lambda r: httpx.Response(200, json={"ok": True}))
+    monkeypatch.setenv("KX_TOKEN", "kx_" + "k" * 40)
+    res = runner.invoke(cli.app, ["logout"])
+    assert res.exit_code == 0 and "Revoked the token in KX_TOKEN" in res.output
+    assert "KX_TOKEN is still set" in res.stderr
+    out = json.loads(runner.invoke(cli.app, ["logout", "--json"]).stdout)
+    assert out["revoked_token"] == "KX_TOKEN"

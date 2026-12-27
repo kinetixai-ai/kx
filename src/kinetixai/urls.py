@@ -4,7 +4,7 @@ and every rule that depends on it (proxy bypass, plain-http token rule,
 redirects, labels) asks this module, so they can never disagree.
 
 `problem()` refuses URLs that parsers or resolvers could read differently:
-more than one '@', a backslash, whitespace or control characters, non-ASCII
+more than one '@', an '@' after the host, a backslash, whitespace or control characters, non-ASCII
 or empty hosts, a trailing dot, non-canonical IPv4 forms (127.1, 0x7f.0.0.1,
 127.000.000.001), percent-encoded hosts, the unspecified addresses (0.0.0.0,
 ::), a scheme other than http/https (in any case), a ?query or #fragment, or
@@ -57,6 +57,10 @@ def problem(url, userinfo: bool = False) -> str | None:
         return "it is not a valid URL"
     if parts.scheme not in ("http", "https"):  # urlsplit lowercases, so HTTP:// is fine
         return "it is not an http(s) URL"
+    if "@" in url and "@" not in parts.netloc:
+        # https://u:1234/SECRET@127.0.0.1 goes to host 'u', port 1234, but reads as
+        # 127.0.0.1: an '@' is only ever allowed in the user info part
+        return "it contains an '@' after the host (in the path), which can disguise where it goes"
     if "%" in parts.netloc:
         return "its host is percent-encoded"
     if not userinfo and (parts.username is not None or parts.password is not None or "@" in parts.netloc):

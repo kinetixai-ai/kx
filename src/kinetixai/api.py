@@ -47,6 +47,10 @@ class KinetixApi:
                 "Use an https endpoint (or localhost for development). Nothing was sent."
             )
 
+    def client_deadline(self) -> str:
+        d = getattr(getattr(self.client, "_transport", None), "deadline", None)
+        return f"{d:g} s" if d else "its time limit"
+
     def _headers(self) -> dict:
         return {"Authorization": f"Bearer {self.token}"} if self.token else {}
 
@@ -60,6 +64,9 @@ class KinetixApi:
             raise ApiError(f"{self.shown} sent an answer {exc}; kx stopped reading it.")
         except net.EncodingRefused as exc:
             raise ApiError(f"{self.shown} sent an answer kx will not decode ({exc}).")
+        except net.DeadlineExceeded:
+            raise ApiError(f"{self.shown} took too long in total (more than {self.client_deadline()}); "
+                           "kx stopped waiting.")
         except httpx.TimeoutException:
             raise ApiError(f"{self.shown} timed out. Try again in a moment.")
         except (httpx.InvalidURL, httpx.UnsupportedProtocol, ValueError):

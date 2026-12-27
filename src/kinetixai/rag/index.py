@@ -44,9 +44,9 @@ def index_path() -> Path:
 
 def _pack(vec: list[float]) -> str:
     try:
-        n = math.sqrt(sum(x * x for x in vec)) or 1.0
-        if not math.isfinite(n):
-            raise OverflowError("not finite")
+        n = math.sqrt(sum(x * x for x in vec))
+        if not vec or not math.isfinite(n) or n == 0 or not all(math.isfinite(x) for x in vec):
+            raise ValueError("empty, zero or not finite")
         return base64.b64encode(array("f", [x / n for x in vec]).tobytes()).decode("ascii")
     except (OverflowError, ValueError, TypeError):
         raise net.SourceError("Ollama", "the server returned an embedding kx cannot store.")
@@ -121,16 +121,25 @@ def _shape_problem(data) -> str | None:
             return "a passage entry is malformed"
     if data.get("embed_model") is not None and not isinstance(data.get("embed_model"), str):
         return "embed_model is not text"
+    for c in chunks:
+        if c.get("h") is not None and c["h"] != _hash(c["text"]):
+            return "a passage does not match its stored hash"
     dims = set()
     for c in chunks:
-        if c.get("v"):
+        if c.get("v") is not None:
             try:
                 raw = base64.b64decode(c["v"], validate=True)
             except ValueError:
                 return "a stored embedding is not base64"
             if not raw or len(raw) % 4:
-                return "a stored embedding has the wrong size"
-            dims.add(len(raw) // 4)
+                return "a stored embedding is empty or has the wrong size"
+            vec = array("f")
+            vec.frombytes(raw)
+            if not all(math.isfinite(x) for x in vec):
+                return "a stored embedding has a value that is not a finite number"
+            if not any(vec):
+                return "a stored embedding is all zeros"
+            dims.add(len(vec))
     if len(dims) > 1:
         return "stored embeddings have different dimensions"
     return None
@@ -439,7 +448,9 @@ def retrieve(question: str, k: int = 5, idx: dict | None = None, use_embeddings:
                 shown[di] = v
         keep = [i for i, c in enumerate(chunks) if c.get("doc") in shown]
         if not keep:
-            raise RagError("no indexed passage is inside the folders you indexed. Run `kx rag index`.")
+            raise RagError("no indexed passage passed the checks for agents (each must be a file inside a folder "
+                           "you indexed, or an entry of your own library); files may have moved or the index "
+                           "may have been edited. Rebuild it: kx rag index")
         chunks = [chunks[i] for i in keep]
     bm = BM25([tokens(c["text"]) for c in chunks])
     kw = bm.scores(tokens(question))
@@ -464,7 +475,9 @@ def retrieve(question: str, k: int = 5, idx: dict | None = None, use_embeddings:
                 with ollama.client(cfg["ollama_url"], httpx.Timeout(60.0, connect=5.0), deadline=QUERY_EMBED_DEADLINE) as cl:
                     q = ollama.embed(cfg["ollama_url"], idx["embed_model"], [question], cl)[0]
                 try:
-                    n = math.sqrt(sum(x * x for x in q)) or 1.0
+                    n = math.sqrt(sum(x * x for x in q))
+                    if not q or not math.isfinite(n) or n == 0 or not all(math.isfinite(x) for x in q):
+                        raise ValueError("empty, zero or not finite")
                     q = [x / n for x in q]
                 except (OverflowError, ValueError, TypeError):
                     raise net.SourceError("Ollama", "the query embedding could not be used.")

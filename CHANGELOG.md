@@ -115,7 +115,7 @@
   `.tmp` or `.bak` link is removed, not written through).
 - Embeddings must be finite numbers within ±1e6 (a huge value no longer
   crashes `rag index`); Ollama answers are read as a stream and cut off past
-  64 MiB (4 MiB for the model list); an index with invalid JSON or a
+  64 MiB (1 MiB for the model list); an index with invalid JSON or a
   malformed structure is reported as damaged ("rebuild it"), never as empty
   or a crash. Stored embeddings must have a hash, valid base64 and one
   dimension; cached and query vectors of another dimension fall back to
@@ -139,10 +139,12 @@
   bytes: kx asks only for gzip or deflate, decodes them itself in bounded
   steps (a small compressed "bomb" stops at the cap) and refuses any other
   content encoding. API calls also have a 300 s total deadline, doctor probes
-  20 s, Ollama embeddings 600 s per batch and 60 s for the question. The
-  deadline is checked once the headers arrive and while the body is read; it
-  applies to each attempt and each redirect hop, and running out of it is
-  not retried.
+  20 s, the Ollama model list 10 s (and 1 MiB), Ollama embeddings 600 s per
+  batch and 60 s for the question. The deadline bounds every socket
+  operation (connect, a proxy's CONNECT reply, TLS, headers, body), so a
+  server or proxy that dribbles its answer one line at a time stops at the
+  deadline; it applies to each attempt and each redirect hop, and running
+  out of it is not retried.
 - `kx rag ask` gives up on Ollama's written answer after 120 s without data
   or 300 s in total, then shows the passages and says so (before, a single
   read could wait 10 minutes).
@@ -164,6 +166,16 @@
 - `kx mcp --write` reads only a regular client config file (a FIFO or device
   is refused, without blocking) and copies its mode from the same open
   handle, never through a link.
+- A URL with an '@' after the host (https://u:1234/x@127.0.0.1 goes to host
+  'u', port 1234) is refused for the endpoint and Ollama before anything is
+  sent; '@' is only allowed in the user info part, where that is allowed.
+- Stored embeddings that are empty, all zeros or hold NaN/Infinity, and
+  passages whose stored hash does not match their text, make the index
+  "damaged"; such query or new embeddings are not used (keyword search,
+  with a note). `kx rag status` reports a damaged or refused index and exits
+  1 (`{"ok": false, "index": null, "error": ...}` with --json).
+- `kx logout` with KX_TOKEN says the KX_TOKEN token was revoked
+  (`revoked_token` in --json) and that the variable is still set.
 - Text kx prints from settings and warnings has C0/C1 control characters,
   DEL and bidirectional-override characters removed.
 - A config folder that other OS users can change is flagged with a warning,

@@ -396,11 +396,14 @@ def logout(
     elif stored:
         problems.append(f"a different token is stored in the {where} for this endpoint; it was not revoked or "
                         "removed. Unset KX_TOKEN and run `kx logout` again")
+    revoked_which = ("KX_TOKEN" if env_token else where) if revoked else None
     if env_token:
-        notes.append("KX_TOKEN is set in your environment; unset it too.")
+        notes.append(("The token in KX_TOKEN was revoked, but " if revoked else "")
+                     + "KX_TOKEN is still set in your environment; unset it.")
     if json_out:
         output.emit_json({"ok": not problems, "endpoint": config.redact_url(ep), "revoked": revoked,
-                          "removed": removed, "problems": problems, "notes": notes})
+                          "revoked_token": revoked_which, "removed": removed, "problems": problems,
+                          "notes": notes})
     else:
         for n in notes:
             output.warn(n)
@@ -410,7 +413,9 @@ def logout(
             if not token:
                 output.console.print("Not logged in.")
             else:
-                output.console.print("[green]Logged out.[/green]" + (" Token revoked." if revoked else "")
+                output.console.print("[green]Logged out.[/green]"
+                                     + ((" Revoked the token in KX_TOKEN." if env_token else " Token revoked.")
+                                        if revoked else "")
                                      + (" Stored token removed." if removed else ""))
     if problems:
         raise typer.Exit(code=1)
@@ -645,8 +650,15 @@ def rag_ask(
 @rag_app.command("status")
 @handled
 def rag_status(json_out: bool = JSON) -> None:
-    """Show what is indexed."""
-    idx = rag_index.load_index()
+    """Show what is indexed. Exits 1 when the index is damaged or refused."""
+    idx, reason = rag_index._read_index()
+    if reason:
+        msg = rag_index._refused(reason)
+        if json_out:
+            output.emit_json({"ok": False, "index": None, "error": msg})
+        else:
+            output.error(msg)
+        raise typer.Exit(code=1)
     data = ({"built_at": idx.get("built_at"), "documents": len(idx.get("docs", [])),
              "chunks": len(idx.get("chunks", [])), "embed_model": idx.get("embed_model"),
              "paths": idx.get("paths", []), "index": str(rag_index.index_path())} if idx else None)

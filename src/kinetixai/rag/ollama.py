@@ -18,12 +18,13 @@ def is_local(url: str) -> bool:
     return is_loopback(url)
 
 
-def client(url: str, timeout: httpx.Timeout, deadline: float | None = None) -> httpx.Client:
+def client(url: str, timeout: httpx.Timeout, deadline: float | None = None,
+           max_bytes: int | None = None) -> httpx.Client:
     """An HTTP client for this Ollama URL. For a local Ollama the environment's
     proxy settings (HTTP_PROXY, ALL_PROXY, ...) are ignored, so text meant
     for this machine never goes through a proxy; a remote Ollama (the user's
     choice) keeps the user's proxy behaviour."""
-    return net.cap(httpx.Client(timeout=timeout, trust_env=not is_local(url)), MAX_RESPONSE_BYTES, deadline)
+    return net.cap(httpx.Client(timeout=timeout, trust_env=not is_local(url)), max_bytes or MAX_RESPONSE_BYTES, deadline)
 
 
 REDIRECTED = "Ollama answered with a redirect; kx does not follow redirects for Ollama, so nothing was sent on."
@@ -33,7 +34,8 @@ def models(url: str, client: httpx.Client | None = None, why: list | None = None
     """Installed model names, or None when Ollama is not running. `why`, if
     given, gets a short reason when the answer was a redirect."""
     own = client is None
-    c = client or globals()["client"](url, httpx.Timeout(2.0, connect=1.0))
+    c = client or globals()["client"](url, httpx.Timeout(2.0, connect=1.0), deadline=TAGS_DEADLINE,
+                                      max_bytes=MAX_TAGS_BYTES)
     try:
         r = net.send_capped(c, "GET", url.rstrip("/") + "/api/tags", MAX_TAGS_BYTES, source=SOURCE)
         if 300 <= r.status_code < 400 and why is not None:
@@ -93,7 +95,8 @@ def embed(url: str, model: str, texts: list[str], client: httpx.Client) -> list[
 MAX_VECTOR_VALUE = 1e6      # real embeddings are small; anything larger is not one
 MAX_VECTOR_DIM = 65536
 MAX_RESPONSE_BYTES = 64 * 1024 * 1024   # chat and embedding answers, enforced while streaming
-MAX_TAGS_BYTES = 4 * 1024 * 1024        # the model list
+MAX_TAGS_BYTES = 1024 * 1024            # the model list (kx doctor, kx rag): about 5,000 models
+TAGS_DEADLINE = 10.0                    # seconds in total for the model list
 
 
 def _number(x) -> bool:

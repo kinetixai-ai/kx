@@ -40,4 +40,8 @@ What kx does to keep you safe:
   the real path. Its temporary file and `.bak` copy are created owner-only.
 - Response size caps count decoded bytes (gzip and deflate only; other
   encodings are refused), so a compressed bomb stops at the cap.
+- Total deadlines bound every socket operation, so slow-drip headers, bodies
+  or proxy CONNECT replies stop at the deadline.
+- Endpoint and Ollama URLs with an '@' after the host are refused before any
+  connection (the request would go to a different host than the one shown).
 - Release files on GitHub come with `SHA256SUMS`.
