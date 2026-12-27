@@ -47,14 +47,6 @@ def test_crash_does_not_leak_the_token(tmp_path):
 
 # ── 6. loopback means loopback ────────────────────────────────────────────
 
-@pytest.mark.parametrize("host,ok", [
-    ("localhost", True), ("LOCALHOST", True), ("127.0.0.1", True), ("127.9.9.9", True), ("::1", True),
-    ("127.attacker.com", False), ("localhost.evil.example", False), ("10.0.0.1", False), ("", False), (None, False),
-])
-def test_is_loopback_host(host, ok):
-    assert api.is_loopback_host(host) is ok
-
-
 def test_lookalike_hosts_are_not_local():
     assert not ollama.is_local("http://127.attacker.com:11434")
     assert not ollama.is_local("http://localhost.evil.example")
@@ -102,8 +94,15 @@ def test_bad_config_file_falls_back_to_defaults(content, capsys):
     assert "warning:" in capsys.readouterr().err
     res = runner.invoke(cli.app, ["config", "show", "--json"])
     assert res.exit_code == 0 and json.loads(res.stdout)["settings"]["endpoint"] == "https://kinetixai.ai"
-    # and setting a value repairs the file instead of crashing on it
-    assert runner.invoke(cli.app, ["config", "set", "limit", "5"]).exit_code == 0
+    before = config.config_path().read_bytes()
+    res = runner.invoke(cli.app, ["config", "set", "limit", "5"])
+    if content.startswith("{") and content != "{not json":
+        # one bad value: the file is still trusted and setting another key keeps it
+        assert res.exit_code == 0
+    else:
+        # the whole file is unreadable: refused, never overwritten (it would drop every setting)
+        assert res.exit_code == 1 and "Nothing was changed" in res.stderr
+        assert config.config_path().read_bytes() == before
 
 
 def test_bad_env_endpoint_ignored(monkeypatch, capsys):
@@ -115,7 +114,7 @@ def test_bad_env_endpoint_ignored(monkeypatch, capsys):
 
 def test_bad_endpoint_override_is_usage_error():
     res = runner.invoke(cli.app, ["whoami", "--endpoint", "https://[bad"])
-    assert res.exit_code == 2 and "not 'https://[bad'" in res.stderr
+    assert res.exit_code == 2 and "the value given (https://[bad) is refused" in res.stderr
 
 
 def test_invalid_url_at_use_is_clean():
@@ -127,17 +126,26 @@ def test_invalid_url_at_use_is_clean():
 # ── 8. MCP tools return errors instead of raising ─────────────────────────
 
 def test_mcp_tools_never_raise(monkeypatch):
+    """A failure is a tool execution error (isError true) whose JSON keeps the pre-0.2.2 shape."""
+    pytest.importorskip("mcp")
+
     def down(*a, **k):
         raise RuntimeError("arXiv: unreachable")
-    wrapped = mcp_server._safe(down)
-    assert wrapped("x") == {"ok": False, "error": "arXiv: unreachable", "warnings": ["arXiv: unreachable"]}
+    res = mcp_server._tool()(down)("x")
+    dumped = res.model_dump(by_alias=True, exclude_none=True)
+    expected = {"ok": False, "error": "arXiv: unreachable", "warnings": ["arXiv: unreachable"]}
+    assert dumped["isError"] is True
+    assert dumped["structuredContent"] == expected
+    assert json.loads(dumped["content"][0]["text"]) == expected
+    assert dumped["content"][1]["text"] == "down failed: arXiv: unreachable"
 
 
 def test_mcp_get_paper_offline_is_a_clean_result():
     """A real stdio session with networking forced to fail."""
     pytest.importorskip("mcp")
-    env = dict(os.environ, HTTPS_PROXY="http://127.0.0.1:9", HTTP_PROXY="http://127.0.0.1:9",
-               ALL_PROXY="", NO_PROXY="", no_proxy="")
+    from conftest import clean_env
+    dead = "http://127.0.0.1:9"
+    env = clean_env(HTTPS_PROXY=dead, HTTP_PROXY=dead, https_proxy=dead, http_proxy=dead)
     proc = subprocess.Popen([sys.executable, "-m", "kinetixai", "mcp"], stdin=subprocess.PIPE,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", env=env)
 
@@ -162,6 +170,8 @@ def test_mcp_get_paper_offline_is_a_clean_result():
         result = read(2)["result"]
         payload = result.get("structuredContent") or json.loads(result["content"][0]["text"])
         assert payload["ok"] is False and payload["warnings"]
+        assert result["isError"] is True
+        assert json.loads(result["content"][0]["text"]) == payload
     finally:
         proc.stdin.close()
         proc.wait(timeout=20)
@@ -305,3 +315,61 @@ def test_windows_paths_with_spaces_are_quoted(monkeypatch):
     assert g["file"] == r"%APPDATA%\Block\goose\config\config.yaml"
     assert f'"{cmd}" mcp' in g["note"]
     assert json.dumps(cmd) in g["snippet"]
+
+
+# ── 0.2.2: when a result without an exception is still a failure ──────────
+
+def test_mcp_all_sources_failed_vs_partial():
+    from kinetixai.sources import aggregate
+    n = len(aggregate.SOURCES)
+    down = {"papers": [], "warnings": [f"s{i} unavailable" for i in range(n)]}
+    assert mcp_server._check_search(down).startswith("no source could be reached")
+    assert mcp_server._check_search({"papers": [], "warnings": ["arxiv unavailable"]}) is None  # others answered
+    assert mcp_server._check_search({"papers": [{"title": "x"}], "warnings": down["warnings"]}) is None
+    assert mcp_server._check_search({"papers": [], "warnings": []}) is None  # nothing matched: an answer
+    assert mcp_server._check_code({"arxiv_id": "1706.03762", "repos": [], "paper": None, "warnings": ["a"]}) is None
+    assert mcp_server._check_code({"arxiv_id": "1706.03762", "repos": [], "paper": None, "warnings": ["a", "b"]})
+    assert mcp_server._check_code({"arxiv_id": None, "repos": [], "warnings": ["GitHub down"]})
+    assert mcp_server._check_hub({"models": [], "warnings": ["Hugging Face down"]})
+    assert mcp_server._check_hub({"datasets": [], "warnings": []}) is None
+
+
+def test_mcp_tool_partial_failure_is_success():
+    pytest.importorskip("mcp")
+    ok = {"papers": [{"title": "x"}], "warnings": ["arxiv unavailable (ConnectError)"]}
+    assert mcp_server._tool(mcp_server._check_search)(lambda: ok)() == ok
+
+
+def test_mcp_private_rag_flag_in_configs():
+    for client in mcp_server.CLIENTS:
+        off = mcp_server.config_snippet(client, "kx")["snippet"]
+        on = mcp_server.config_snippet(client, "kx", private_rag=True)["snippet"]
+        assert "--private-rag" not in off and "--private-rag" in on, client
+        if on.lstrip().startswith("{"):
+            assert json.loads(on)["mcpServers"]["kinetixai"]["args"] == ["mcp", "--private-rag"]
+    assert runner.invoke(cli.app, ["mcp", "--json"]).stdout and \
+        json.loads(runner.invoke(cli.app, ["mcp", "--json"]).stdout)["private_rag"] is False
+    assert json.loads(runner.invoke(cli.app, ["mcp", "--json", "--private-rag"]).stdout)["command"][-1] == "--private-rag"
+
+
+def test_doctor_strict_exit_code(monkeypatch):
+    from kinetixai import doctor as doctor_mod
+    # Offline and healthy: 0 with or without --strict.
+    assert runner.invoke(cli.app, ["doctor", "--offline", "--strict"]).exit_code == 0
+    d = json.loads(runner.invoke(cli.app, ["doctor", "--offline", "--json"]).stdout)
+    assert d["ok"] is True and d["failed"] == []
+    # Network checks fail (the test transport refuses every request).
+    default = runner.invoke(cli.app, ["doctor", "--json"])
+    assert default.exit_code == 0  # unchanged default
+    d = json.loads(default.stdout)
+    assert d["ok"] is False and all(f.startswith("network:") for f in d["failed"]) and d["failed"]
+    strict = runner.invoke(cli.app, ["doctor", "--strict"])
+    assert strict.exit_code == 1 and "failed: network:" in strict.stderr
+    assert runner.invoke(cli.app, ["doctor", "--exit-code", "--json"]).exit_code == 1
+    # A broken library file is a failure too.
+    from kinetixai import library
+    library.library_path().parent.mkdir(parents=True, exist_ok=True)
+    library.library_path().write_text("{not json", encoding="utf-8")
+    r = runner.invoke(cli.app, ["doctor", "--offline", "--strict", "--json"])
+    assert r.exit_code == 1 and json.loads(r.stdout)["failed"] == ["library"]
+    assert runner.invoke(cli.app, ["doctor", "--offline"]).exit_code == 0

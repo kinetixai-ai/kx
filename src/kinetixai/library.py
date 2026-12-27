@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import shutil
 import unicodedata
@@ -18,6 +19,7 @@ from . import config
 from .models import Paper
 
 VERSION = 1
+MAX_LIBRARY_BYTES = 64 * 1024 * 1024
 
 
 def library_path() -> Path:
@@ -63,19 +65,26 @@ def key_for(p: Paper, file: Path | None = None) -> str:
 
 def load() -> list[dict]:
     path = library_path()
-    if not path.is_file():
-        return []
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
-        raise LibraryError(f"could not read {path} ({exc.__class__.__name__}). Fix or move the file.")
+        raw = config.read_private_bytes(path, MAX_LIBRARY_BYTES)
+    except config.UnsafeFile as exc:
+        # No path in the message: it can reach an agent over MCP.
+        raise LibraryError(f"the library file {exc}. kx will not use it until that is fixed; "
+                           "nothing was changed or deleted.")
+    if raw is None:
+        return []
+    config.tighten_dir(path.parent)
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except ValueError as exc:
+        raise LibraryError(f"could not read the library file ({exc.__class__.__name__}). Fix or move it.")
     items = data.get("papers") if isinstance(data, dict) else data
     return [i for i in (items or []) if isinstance(i, dict) and i.get("key")]
 
 
 def save(items: list[dict]) -> Path:
     path = library_path()
-    config.write_text_atomic(path, json.dumps({"version": VERSION, "papers": items}, indent=2, ensure_ascii=False) + "\n")
+    config.write_text_atomic(path, json.dumps({"version": VERSION, "papers": items}, indent=2, ensure_ascii=False) + "\n", private=True)
     return path
 
 
@@ -171,12 +180,15 @@ def from_local_pdf(path: Path, copy: bool = False) -> tuple[Paper, Path]:
         pass
     dest = path
     if copy:
-        pdf_dir().mkdir(parents=True, exist_ok=True)
+        pdf_dir().mkdir(parents=True, exist_ok=True, mode=0o700)
+        config.tighten_dir(config.data_dir())
+        config.tighten_dir(pdf_dir())
         # The content hash in the name means two different files called
         # paper.pdf never overwrite each other's copy.
         dest = pdf_dir() / f"{path.stem}-{file_digest(path)[:10]}{path.suffix}"
         if dest.resolve() != path and not dest.exists():
             shutil.copy2(path, dest)
+            os.chmod(dest, 0o600)  # copy2 keeps the source's mode; the copy is private
     return Paper(title=title, authors=authors, source="local file"), dest
 
 

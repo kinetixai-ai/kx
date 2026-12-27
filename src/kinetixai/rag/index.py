@@ -5,6 +5,8 @@ import base64
 import hashlib
 import json
 import math
+import os
+import stat
 from array import array
 from datetime import datetime, timezone
 from pathlib import Path
@@ -14,10 +16,17 @@ import httpx
 from .. import config, library, net
 from . import ollama
 from .bm25 import BM25
-from .text import MissingExtra, TEXT_SUFFIXES, chunk, file_pages, tokens
+from .text import MissingExtra, TEXT_SUFFIXES, chunk, file_pages, pages_from_bytes, tokens
 
 VERSION = 1
 EMBED_BATCH = 32
+MAX_INDEX_BYTES = 256 * 1024 * 1024    # refuse to load (or write) a larger index.json
+MAX_FILE_BYTES = 64 * 1024 * 1024      # skip larger files when indexing
+ANSWER_TIMEOUT = 120.0                 # seconds Ollama may go silent while answering
+ANSWER_DEADLINE = 300.0                # seconds in total for one written answer
+EMBED_BATCH_DEADLINE = 600.0           # seconds in total for one batch of document embeddings
+QUERY_EMBED_DEADLINE = 60.0            # seconds in total for the question's embedding
+MAX_CHUNKS = 50_000                    # stop adding passages beyond this (keeps the index under the cap)
 SYSTEM = (
     "You answer questions about research papers using only the numbered passages provided. "
     "Cite every claim with the passage number in square brackets, like [2]. "
@@ -34,13 +43,21 @@ def index_path() -> Path:
 
 
 def _pack(vec: list[float]) -> str:
-    n = math.sqrt(sum(x * x for x in vec)) or 1.0
-    return base64.b64encode(array("f", [x / n for x in vec]).tobytes()).decode("ascii")
+    try:
+        n = math.sqrt(sum(x * x for x in vec))
+        if not vec or not math.isfinite(n) or n == 0 or not all(math.isfinite(x) for x in vec):
+            raise ValueError("empty, zero or not finite")
+        return base64.b64encode(array("f", [x / n for x in vec]).tobytes()).decode("ascii")
+    except (OverflowError, ValueError, TypeError):
+        raise net.SourceError("Ollama", "the server returned an embedding kx cannot store.")
 
 
 def _unpack(s: str) -> array:
     a = array("f")
-    a.frombytes(base64.b64decode(s))
+    try:
+        a.frombytes(base64.b64decode(s, validate=True))
+    except (ValueError, TypeError):  # binascii.Error is a ValueError; odd length too
+        raise RagError("the index is damaged (a stored embedding cannot be read). Rebuild it: kx rag index")
     return a
 
 
@@ -48,14 +65,96 @@ def _hash(text: str) -> str:
     return hashlib.sha1(text.encode("utf-8")).hexdigest()
 
 
-def load_index() -> dict | None:
+def _refused(reason: str) -> str:
+    if reason.startswith("is damaged"):
+        return f"the RAG index {reason}. Rebuild it: kx rag index (nothing from the old index is reused)."
+    # No path: the message can reach an agent. Do not suggest a plain
+    # `kx rag index` as the fix as if it repaired this index: build() never
+    # reuses a refused index's folders or embeddings, but say so plainly.
+    return (f"the RAG index {reason}, so kx will not use it. Move it out of kx's data directory, "
+            "then build your own: kx rag index --path <your folder> (nothing from the old index is reused).")
+
+
+def _read_index() -> tuple[dict | None, str | None]:
+    """(index, refusal reason). Read through one handle with no symlink
+    following; on POSIX only an index this OS user owns and others cannot
+    change is used (config.read_private_bytes)."""
     p = index_path()
-    if not p.is_file():
-        return None
     try:
-        return json.loads(p.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
+        raw = config.read_private_bytes(p, MAX_INDEX_BYTES)
+    except config.UnsafeFile as exc:
+        return None, str(exc)
+    if raw is None:
+        return None, None
+    config.tighten_dir(p.parent)
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except ValueError:
+        return None, "is damaged (not valid JSON)"
+    why = _shape_problem(data)
+    if why:
+        return None, f"is damaged ({why})"
+    return data, None
+
+
+def _shape_problem(data) -> str | None:
+    """What is wrong with an index's structure, or None. Every field retrieve()
+    and build() touch is checked, so a damaged or edited index is a clear error,
+    not a KeyError or IndexError."""
+    if not isinstance(data, dict):
+        return "not a JSON object"
+    docs, chunks, paths = data.get("docs", []), data.get("chunks", []), data.get("paths", [])
+    if not isinstance(docs, list) or not isinstance(chunks, list) or not isinstance(paths, list):
+        return "docs, chunks and paths must be lists"
+    if not all(isinstance(p, str) for p in paths):
+        return "a path is not text"
+    for d in docs:
+        if not (isinstance(d, dict) and isinstance(d.get("key"), str) and isinstance(d.get("title"), str)
+                and (d.get("path") is None or isinstance(d.get("path"), str))):
+            return "a document entry is malformed"
+    for c in chunks:
+        if not (isinstance(c, dict) and isinstance(c.get("text"), str) and isinstance(c.get("doc"), int)
+                and not isinstance(c.get("doc"), bool) and 0 <= c["doc"] < len(docs)
+                and (c.get("v") is None or (isinstance(c.get("v"), str) and isinstance(c.get("h"), str)))
+                and (c.get("h") is None or isinstance(c.get("h"), str))
+                and (c.get("page") is None or (isinstance(c.get("page"), int) and not isinstance(c.get("page"), bool)))):
+            return "a passage entry is malformed"
+    if data.get("embed_model") is not None and not isinstance(data.get("embed_model"), str):
+        return "embed_model is not text"
+    for c in chunks:
+        if c.get("h") is not None and c["h"] != _hash(c["text"]):
+            return "a passage does not match its stored hash"
+    dims = set()
+    for c in chunks:
+        if c.get("v") is not None:
+            try:
+                raw = base64.b64decode(c["v"], validate=True)
+            except ValueError:
+                return "a stored embedding is not base64"
+            if not raw or len(raw) % 4:
+                return "a stored embedding is empty or has the wrong size"
+            vec = array("f")
+            vec.frombytes(raw)
+            if not all(math.isfinite(x) for x in vec):
+                return "a stored embedding has a value that is not a finite number"
+            if not any(vec):
+                return "a stored embedding is all zeros"
+            dims.add(len(vec))
+    if len(dims) > 1:
+        return "stored embeddings have different dimensions"
+    return None
+
+
+def _dim(v: str) -> int:
+    return len(base64.b64decode(v)) // 4
+
+
+def load_index(strict: bool = False) -> dict | None:
+    """strict: raise RagError when the index is refused; otherwise None."""
+    idx, reason = _read_index()
+    if reason and strict:
+        raise RagError(_refused(reason))
+    return idx
 
 
 def _hidden(path: Path, root: Path) -> bool:
@@ -67,16 +166,84 @@ def _hidden(path: Path, root: Path) -> bool:
     return any(part.startswith(".") for part in parts)
 
 
-def _scan(paths: list[str], warnings: list[str]) -> list[Path]:
-    files: list[Path] = []
+def _inside(path: Path, root: Path) -> bool:
+    return path == root or path.is_relative_to(root)
+
+
+def _allowed(doc: dict, roots: list[Path], lib: dict[str, str | None] | None = None) -> str | None | bool:
+    """For confined (agent) answers: False when the passage must not be
+    returned; otherwise the path to show, never an absolute one.
+
+    A library doc must be an entry of the user's own library file (lib:
+    key -> pdf_path, from an owner-checked library.json) with the same PDF
+    path, so an edited index cannot pass other text off as a library entry.
+    Files must still resolve inside a folder (or be a file) the user
+    indexed, so a symlink swapped in after indexing, or an edited index,
+    cannot point it at other files."""
+    kind, path = doc.get("kind"), doc.get("path")
+    if kind == "library":
+        key = doc.get("key")
+        if lib is None or key not in lib or (lib[key] or None) != (path or None):
+            return False
+        return Path(path).name if path else None
+    if kind != "file" or not path:
+        return False
+    try:
+        real = Path(path).resolve()
+    except (OSError, RuntimeError):
+        return False
+    for root in roots:
+        if real == root:
+            return real.name
+        if real.is_relative_to(root):
+            return real.relative_to(root).as_posix()
+    return False
+
+
+class _Skip(Exception):
+    pass
+
+
+def _read_checked(real: Path) -> bytes:
+    """Read the file that _scan checked, through one handle: no symlink
+    following on the last component (where the OS has O_NOFOLLOW), a regular
+    file, at most MAX_FILE_BYTES. The user's files are only read, never chmod-ed."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    try:
+        fd = os.open(real, flags)
+    except OSError as exc:
+        raise _Skip("it is a link or cannot be read") from exc
+    st = os.fstat(fd)
+    if not stat.S_ISREG(st.st_mode):
+        os.close(fd)
+        raise _Skip("it is not a regular file")
+    with os.fdopen(fd, "rb") as fh:
+        if st.st_size > MAX_FILE_BYTES:
+            raise _Skip(f"it is larger than {MAX_FILE_BYTES // (1024 * 1024)} MiB")
+        data = fh.read(MAX_FILE_BYTES + 1)
+    if len(data) > MAX_FILE_BYTES:
+        raise _Skip(f"it is larger than {MAX_FILE_BYTES // (1024 * 1024)} MiB")
+    return data
+
+
+def _scan(paths: list[str], warnings: list[str]) -> list[tuple[Path, Path]]:
+    """[(file as found, its real path)] for every indexable file."""
+    files: list[tuple[Path, Path]] = []
     wanted = TEXT_SUFFIXES | {".pdf"}
     for raw in paths:
         p = Path(raw).expanduser()
         if p.is_dir():
-            files += sorted(f for f in p.rglob("*")
-                            if f.is_file() and f.suffix.lower() in wanted and not _hidden(f, p))
+            root = p.resolve()
+            for f in sorted(p.rglob("*")):
+                if not (f.is_file() and f.suffix.lower() in wanted and not _hidden(f, p)):
+                    continue
+                real = f.resolve()
+                if not _inside(real, root):
+                    warnings.append(f"skipped {f.name}: it links outside the indexed folder")
+                    continue
+                files.append((f, real))
         elif p.is_file():
-            files.append(p)
+            files.append((p, p.resolve()))
         else:
             warnings.append(f"{p} no longer exists; skipped (forget it with: kx rag index --forget \"{p}\")")
     return files
@@ -90,8 +257,12 @@ def build(extra_paths: list[str] | None = None, embeddings: bool | None = None,
     Returns a summary dict.
     """
     cfg = config.load()
-    old = load_index() or {}
     warnings: list[str] = []
+    old, refused = _read_index()
+    if refused:
+        # Never inherit a foreign or tampered index: not its folders, not its embeddings.
+        warnings.append(f"the previous RAG index {refused}; it was ignored and nothing from it was reused.")
+    old = old or {}
     remembered = [] if forget_all else list(old.get("paths") or [])
     for f in forget or []:
         target = str(Path(f).expanduser().resolve())
@@ -104,6 +275,12 @@ def build(extra_paths: list[str] | None = None, embeddings: bool | None = None,
     for p in extra_paths or []:
         if not Path(p).expanduser().exists():
             raise RagError(f"{p} does not exist.")
+    kept = [p for p in remembered if p not in [str(Path(x).expanduser().resolve()) for x in extra_paths or []]]
+    if kept:
+        # Say which folders come from the previous index, so one this user did not
+        # build (copied in, restored from a backup) cannot add folders silently.
+        warnings.append(f"also indexing {len(kept)} folder(s) kept from the previous index: {', '.join(kept)} "
+                        "(drop them with --forget PATH or --forget-all-paths)")
     paths = list(dict.fromkeys(remembered + [str(Path(p).expanduser().resolve()) for p in extra_paths or []]))
     docs: list[dict] = []
     chunks: list[dict] = []
@@ -113,6 +290,9 @@ def build(extra_paths: list[str] | None = None, embeddings: bool | None = None,
         docs.append(doc)
         for page, text in pages:
             for piece in chunk(text):
+                if len(chunks) >= MAX_CHUNKS:
+                    warnings.append(f"stopped at {MAX_CHUNKS} passages; the rest was not indexed")
+                    return
                 chunks.append({"doc": di, "page": page, "text": piece})
 
     for e in library.load():
@@ -121,16 +301,22 @@ def build(extra_paths: list[str] | None = None, embeddings: bool | None = None,
         pdf = e.get("pdf_path")
         if pdf:
             try:
-                pages += file_pages(Path(pdf))
+                # Same checked handle as indexed files: no symlink, regular file, size cap.
+                pages += pages_from_bytes(Path(pdf).suffix, _read_checked(Path(pdf)))
+            except _Skip as exc:
+                warnings.append(f"skipped PDF for {e['key']}: {exc}")
             except MissingExtra as exc:
                 warnings.append(str(exc))
             except Exception as exc:
                 warnings.append(f"skipped PDF for {e['key']} ({exc.__class__.__name__})")
         add_doc({"key": e["key"], "title": e.get("title") or e["key"], "path": pdf, "kind": "library"}, pages)
 
-    for f in _scan(paths, warnings):
+    for f, real in _scan(paths, warnings):
         try:
-            pages = file_pages(f)
+            pages = pages_from_bytes(real.suffix, _read_checked(real))
+        except _Skip as exc:
+            warnings.append(f"skipped {f.name}: {exc}")
+            continue
         except MissingExtra as exc:
             warnings.append(str(exc))
             continue
@@ -141,13 +327,25 @@ def build(extra_paths: list[str] | None = None, embeddings: bool | None = None,
 
     warnings = list(dict.fromkeys(warnings))
     embed_model = None
+    reused = 0
     url = cfg["ollama_url"]
+    if embeddings is not False and chunks and not ollama_allowed(cfg):
+        msg = ("Ollama is set to a non-local address; kx does not send your documents' text off this machine "
+               "unless you run `kx config set allow_remote_ollama true`")
+        if embeddings:
+            raise RagError(msg + ".")
+        warnings.append(msg + " (using keyword search only)")
+        embeddings = False
     if embeddings is not False and chunks:
-        installed = ollama.models(url)
+        why: list = []
+        installed = ollama.models(url, why=why)
         want = cfg["embed_model"]
         if installed is None:
             if embeddings:
-                raise RagError(f"Ollama is not running at {url}. Start it, or index without --embeddings.")
+                raise RagError((why[0] + " " if why else f"Ollama is not running at {config.redact_url(url)}. ")
+                               + "Start it, or index without --embeddings.")
+            if why:
+                warnings.append(why[0] + " (using keyword search only)")
         elif not ollama.has_model(installed, want):
             msg = f"embedding model {want} not pulled; run: ollama pull {want}"
             if embeddings:
@@ -155,16 +353,36 @@ def build(extra_paths: list[str] | None = None, embeddings: bool | None = None,
             warnings.append(msg + " (using keyword search only)")
         else:
             embed_model = want
-            cache = {c["h"]: c["v"] for c in old.get("chunks", []) if c.get("v") and old.get("embed_model") == want}
+            # forget_all starts clean: no folders and no cached vectors from the old index.
+            cache = {} if forget_all else {
+                c["h"]: c["v"] for c in old.get("chunks", []) if c.get("v") and old.get("embed_model") == want}
             todo = [c for c in chunks if _hash(c["text"]) not in cache]
-            with httpx.Client(timeout=httpx.Timeout(300.0, connect=5.0)) as cl:
-                for start in range(0, len(todo), EMBED_BATCH):
-                    batch = todo[start:start + EMBED_BATCH]
-                    vecs = ollama.embed(url, want, [c["text"] for c in batch], cl)
-                    for c, v in zip(batch, vecs):
-                        cache[_hash(c["text"])] = _pack(v)
-                    if progress:
-                        progress(min(start + EMBED_BATCH, len(todo)), len(todo))
+            reused = len(chunks) - len(todo)
+            if reused:
+                warnings.append(f"reused {reused} cached embedding(s) from the previous index "
+                                "(start clean with --forget-all-paths)")
+            try:
+                with ollama.client(url, httpx.Timeout(300.0, connect=5.0), deadline=EMBED_BATCH_DEADLINE) as cl:
+                    for start in range(0, len(todo), EMBED_BATCH):
+                        batch = todo[start:start + EMBED_BATCH]
+                        vecs = ollama.embed(url, want, [c["text"] for c in batch], cl)
+                        if len(vecs) != len(batch):
+                            raise net.SourceError("Ollama", "returned a different number of embeddings than asked.")
+                        for c, v in zip(batch, vecs):
+                            cache[_hash(c["text"])] = _pack(v)
+                        if progress:
+                            progress(min(start + EMBED_BATCH, len(todo)), len(todo))
+                if len({_dim(v) for v in cache.values()}) > 1:
+                    # cached vectors from the old index do not match the new ones (another model or version)
+                    raise net.SourceError("Ollama", "the embeddings have different dimensions from the cached ones; "
+                                                    "rebuild with --forget-all-paths")
+            except net.SourceError as exc:
+                if embeddings:  # --embeddings was asked for explicitly
+                    raise RagError(f"{str(exc).replace(url, config.redact_url(url))} Index without --embeddings "
+                                   "to use keyword search only.")
+                warnings.append(f"embeddings failed ({str(exc).replace(url, config.redact_url(url))}); "
+                                "the index uses keyword search only")
+                embed_model, cache = None, {}
             for c in chunks:
                 c["v"] = cache.get(_hash(c["text"]))
 
@@ -178,8 +396,14 @@ def build(extra_paths: list[str] | None = None, embeddings: bool | None = None,
         "docs": docs,
         "chunks": chunks,
     }
-    config.write_text_atomic(index_path(), json.dumps(data, ensure_ascii=False))
+    text = json.dumps(data, ensure_ascii=False)
+    if len(text.encode("utf-8")) > MAX_INDEX_BYTES:
+        raise RagError(f"the index would be larger than {MAX_INDEX_BYTES // (1024 * 1024)} MiB; index fewer "
+                       "folders (the previous index was kept).")
+    config.write_text_atomic(index_path(), text, private=True)
     return {
+        "kept_paths": kept,
+        "reused_embeddings": reused,
         "documents": len(docs),
         "chunks": len(chunks),
         "embeddings": embed_model,
@@ -189,12 +413,45 @@ def build(extra_paths: list[str] | None = None, embeddings: bool | None = None,
     }
 
 
-def retrieve(question: str, k: int = 5, idx: dict | None = None, use_embeddings: bool = True) -> tuple[list[dict], str]:
-    """Top-k passages and the retrieval mode used ('bm25' or 'hybrid')."""
-    idx = idx or load_index()
+def ollama_allowed(cfg: dict, confined: bool = False) -> bool:
+    """Question, passage and document text go to Ollama only when it is on this
+    machine, unless the user set allow_remote_ollama. The same rule for agents
+    (MCP) and for the CLI (kx rag ask, kx rag index)."""
+    return ollama.is_local(cfg["ollama_url"]) or bool(cfg.get("allow_remote_ollama"))
+
+
+def retrieve(question: str, k: int = 5, idx: dict | None = None, use_embeddings: bool = True,
+             confined: bool = False, sent: list | None = None, cfg: dict | None = None) -> tuple[list[dict], str]:
+    """Top-k passages and the retrieval mode used ('bm25' or 'hybrid').
+
+    confined=True (the MCP server): only passages _allowed() lets through,
+    with relative paths only."""
+    idx = idx or load_index(strict=True)
     if not idx or not idx.get("chunks"):
         raise RagError("the index is empty. Add papers with `kx library add`, then run `kx rag index`.")
     chunks, docs = idx["chunks"], idx["docs"]
+    shown: dict[int, str | None] = {}
+    if confined:
+        try:
+            lib = {e["key"]: e.get("pdf_path") for e in library.load()}
+        except library.LibraryError as exc:
+            raise RagError(str(exc))
+        roots = []
+        for r in idx.get("paths") or []:
+            try:
+                roots.append(Path(r).resolve())
+            except (OSError, RuntimeError):
+                pass
+        for di, d in enumerate(docs):
+            v = _allowed(d, roots, lib)
+            if v is not False:
+                shown[di] = v
+        keep = [i for i, c in enumerate(chunks) if c.get("doc") in shown]
+        if not keep:
+            raise RagError("no indexed passage passed the checks for agents (each must be a file inside a folder "
+                           "you indexed, or an entry of your own library); files may have moved or the index "
+                           "may have been edited. Rebuild it: kx rag index")
+        chunks = [chunks[i] for i in keep]
     bm = BM25([tokens(c["text"]) for c in chunks])
     kw = bm.scores(tokens(question))
     ranked_kw = sorted(range(len(chunks)), key=lambda i: -kw[i])
@@ -204,67 +461,102 @@ def retrieve(question: str, k: int = 5, idx: dict | None = None, use_embeddings:
         if kw[i] > 0:
             fused[i] = 1.0 / (60 + r)
 
-    cfg = config.load()
-    if use_embeddings and idx.get("embed_model") and any(c.get("v") for c in chunks):
+    cfg = cfg or config.load()
+    has_vectors = use_embeddings and idx.get("embed_model") and any(c.get("v") for c in chunks)
+    if has_vectors and not ollama_allowed(cfg, confined) and sent is not None:
+        sent.append("skip: Ollama is set to a non-local address and allow_remote_ollama is false, so keyword "
+                    "search was used")
+    if has_vectors and ollama_allowed(cfg, confined):
         installed = ollama.models(cfg["ollama_url"])
         if installed is not None and ollama.has_model(installed, idx["embed_model"]):
+            if sent is not None:
+                sent.append("query embedding")  # the question goes to Ollama, whatever comes back
             try:
-                with httpx.Client(timeout=httpx.Timeout(60.0, connect=5.0)) as cl:
+                with ollama.client(cfg["ollama_url"], httpx.Timeout(60.0, connect=5.0), deadline=QUERY_EMBED_DEADLINE) as cl:
                     q = ollama.embed(cfg["ollama_url"], idx["embed_model"], [question], cl)[0]
-                n = math.sqrt(sum(x * x for x in q)) or 1.0
-                q = [x / n for x in q]
+                try:
+                    n = math.sqrt(sum(x * x for x in q))
+                    if not q or not math.isfinite(n) or n == 0 or not all(math.isfinite(x) for x in q):
+                        raise ValueError("empty, zero or not finite")
+                    q = [x / n for x in q]
+                except (OverflowError, ValueError, TypeError):
+                    raise net.SourceError("Ollama", "the query embedding could not be used.")
                 sims = []
                 for i, c in enumerate(chunks):
                     if c.get("v"):
                         v = _unpack(c["v"])
+                        if len(v) != len(q):  # zip() would silently truncate
+                            raise net.SourceError("Ollama", "the query embedding does not match the index's "
+                                                            "dimension; rebuild the index")
                         sims.append((sum(a * b for a, b in zip(q, v)), i))
                 sims.sort(reverse=True)
                 for r, (_, i) in enumerate(sims[:50]):
                     fused[i] = fused.get(i, 0.0) + 1.0 / (60 + r)
                 mode = "hybrid"
-            except net.SourceError:
-                pass
+            except net.SourceError as exc:
+                if sent is not None:  # ask() turns this into a note: never a silent fallback
+                    sent.append("fallback: " + str(exc).replace(cfg["ollama_url"], "Ollama"))
 
     best = sorted(fused, key=lambda i: -fused[i])[:k]
     out = []
     for n, i in enumerate(best, 1):
         c, d = chunks[i], docs[chunks[i]["doc"]]
+        path = shown.get(chunks[i]["doc"]) if confined else d.get("path")
         out.append({"n": n, "text": c["text"], "title": d["title"], "key": d["key"],
-                    "page": c.get("page"), "path": d.get("path"), "score": round(fused[i], 5)})
+                    "page": c.get("page"), "path": path, "score": round(fused[i], 5)})
     return out, mode
 
 
-def ask(question: str, k: int = 5, llm: bool = True, model: str | None = None) -> dict:
+def ask(question: str, k: int = 5, llm: bool = True, model: str | None = None, confined: bool = False) -> dict:
     """Answer from local passages. Uses Ollama for the answer when it is running;
     otherwise returns the passages themselves."""
     cfg = config.load()
     url = cfg["ollama_url"]
-    passages, mode = retrieve(question, k)
+    sent: list = []  # what went to Ollama: decides "local", not whether it worked
+    passages, mode = retrieve(question, k, confined=confined, sent=sent, cfg=cfg)  # one config for the whole ask
+    shown = "Ollama" if confined else f"Ollama at {config.redact_url(url)}"
     result = {
         "question": question,
         "answer": None,
         "passages": passages,
         "retrieval": mode,
         "model": None,
-        "ollama_url": url,
         "local": True,
         "note": None,
     }
+    if not confined:  # the agent never gets the URL (it can hold user:password)
+        result["ollama_url"] = config.redact_url(url)
 
     def done(r: dict) -> dict:
-        # Only true when no text went to a non-local Ollama (query embedding or answer).
-        r["local"] = ollama.is_local(url) or (r["retrieval"] == "bm25" and r["model"] is None)
+        # True only when no text went to a non-local Ollama: a request that was sent
+        # counts even if it failed or came back malformed.
+        r["local"] = ollama.is_local(url) or not sent
+        r["sent_to_ollama"] = sorted(set(sent))
         return r
 
+    fallback = [x[len("fallback: "):] for x in sent if x.startswith("fallback: ")]
+    skipped = [x[len("skip: "):] for x in sent if x.startswith("skip: ")]
+    sent[:] = [x for x in sent if not x.startswith(("fallback: ", "skip: "))]
+    if fallback:
+        result["note"] = f"The query embedding failed ({fallback[0]}); keyword search was used instead."
+    elif skipped:
+        result["note"] = skipped[0][0].upper() + skipped[0][1:] + "."
     if not passages:
         result["note"] = "No passage in your library matches that question."
         return done(result)
     if not llm:
         return done(result)
-    installed = ollama.models(url)
+    if not ollama_allowed(cfg, confined):
+        result["note"] = ("Ollama is set to a non-local address, so here are the passages only: kx does not "
+                          "send your documents' text off this machine unless you run "
+                          "`kx config set allow_remote_ollama true`.")
+        return done(result)
+    why: list = []
+    installed = ollama.models(url, why=why)
     model = model or cfg["ollama_model"]
     if installed is None:
-        result["note"] = f"Ollama is not running at {url}, so here are the best passages. Start Ollama for written answers."
+        result["note"] = (f"{why[0]} Here are the best passages." if why else
+                          f"{shown} is not running, so here are the best passages. Start Ollama for written answers.")
         return done(result)
     if not ollama.has_model(installed, model):
         result["note"] = f"Model {model} is not pulled. Run: ollama pull {model}. Showing passages instead."
@@ -276,10 +568,15 @@ def ask(question: str, k: int = 5, llm: bool = True, model: str | None = None) -
         {"role": "system", "content": SYSTEM},
         {"role": "user", "content": f"Passages:\n{context}\n\nQuestion: {question}"},
     ]
+    sent.append("question and passages")
     try:
-        with httpx.Client(timeout=httpx.Timeout(600.0, connect=5.0)) as cl:
+        with ollama.client(url, httpx.Timeout(ANSWER_TIMEOUT, connect=5.0), deadline=ANSWER_DEADLINE) as cl:
             result["answer"] = ollama.chat(url, model, messages, cl) or None
         result["model"] = model
     except net.SourceError as exc:
-        result["note"] = f"{exc} Showing passages instead."
+        if "timed out" in str(exc):
+            result["note"] = (f"Ollama did not finish its answer in time (nothing for {int(ANSWER_TIMEOUT)} s, "
+                              f"or more than {int(ANSWER_DEADLINE)} s in total), so here are the best passages.")
+        else:
+            result["note"] = f"{str(exc).replace(url, config.redact_url(url))} Showing passages instead."
     return done(result)

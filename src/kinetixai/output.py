@@ -19,7 +19,21 @@ console = Console()
 err = Console(stderr=True)
 
 
+def _no_userinfo(obj):
+    """Backstop for every --json output: user:password (or a token in the user
+    name) inside any URL-like string is replaced by ***."""
+    from .config import mask
+    if isinstance(obj, str):
+        return mask(obj) if "@" in obj else obj  # only URL-shaped tokens with user info change
+    if isinstance(obj, dict):
+        return {k: _no_userinfo(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_no_userinfo(v) for v in obj]
+    return obj
+
+
 def emit_json(data) -> None:
+    data = _no_userinfo(json.loads(json.dumps(data, default=str)))
     sys.stdout.write(json.dumps(data, indent=2, ensure_ascii=True, default=str) + "\n")
     sys.stdout.flush()
 
@@ -28,8 +42,19 @@ def warn(msg: str) -> None:
     err.print(f"[yellow]warning:[/yellow] {escape(str(msg))}", soft_wrap=True)
 
 
+# Set by cli.main() when the command line asks for --json, so that errors are
+# machine-readable too: one {"ok": false, "error": ...} object on stdout, in
+# addition to the human message on stderr. Exit codes are unchanged.
+JSON_ERRORS = False
+_json_error_emitted = False
+
+
 def error(msg: str) -> None:
+    global _json_error_emitted
     err.print(f"[red]error:[/red] {escape(str(msg))}", soft_wrap=True)
+    if JSON_ERRORS and not _json_error_emitted:
+        _json_error_emitted = True
+        emit_json({"ok": False, "error": str(msg)})
 
 
 def _short_authors(authors: list[str], n: int = 3) -> str:

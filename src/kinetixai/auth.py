@@ -16,10 +16,10 @@ from __future__ import annotations
 import json
 import os
 import re
-import stat
 from pathlib import Path
 
 from . import config
+from .api import ApiError
 
 SERVICE = "kinetixai"
 TOKEN_RE = re.compile(r"^kx_[A-Za-z0-9_-]{20,128}$")
@@ -33,8 +33,17 @@ def creds_path() -> Path:
     return config.config_dir() / "credentials.json"
 
 
-def _keyring():
-    if os.environ.get("KX_NO_KEYRING") == "1" or config.get("token_store") == "file":
+def _keyring(any_store: bool = False):
+    """The OS keyring, or None. any_store=True (logout) looks there even when the
+    settings say token_store=file or were refused: removing a token is always
+    allowed, and a token left behind would stay valid."""
+    if os.environ.get("KX_NO_KEYRING") == "1":
+        return None
+    if not any_store and config.get("token_store") == "file":
+        return None
+    if not any_store and config.refusal():
+        # The settings file (which may say token_store=file) was refused: do not guess
+        # the keyring; use the file store, which has its own checks.
         return None
     try:
         import keyring
@@ -50,25 +59,86 @@ def _keyring():
     return keyring
 
 
+MAX_CREDENTIALS_BYTES = 1024 * 1024
+
+
+class CredentialsRefused(ApiError):
+    """The token file is not trusted: nothing is sent and it is not overwritten."""
+
+
 def _read_file() -> dict:
+    """The token file, through the same checks as kx's other private files
+    (config.read_private_bytes: no symbolic link, this OS user's, not writable
+    by others; tightened to 0600). A refused file raises, so nothing is sent
+    with a token kx cannot trust and the file is never overwritten."""
     p = creds_path()
     try:
-        return json.loads(p.read_text(encoding="utf-8")) if p.is_file() else {}
-    except (OSError, ValueError):
+        raw = config.read_private_bytes(p, MAX_CREDENTIALS_BYTES, strict="any")
+    except config.UnsafeFile as exc:
+        raise CredentialsRefused(f"the token file {exc}. kx will not use or replace it, and nothing was "
+                                   "sent. Fix or remove it (in kx's config directory), then run `kx login`.")
+    if raw is None:
         return {}
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except ValueError:
+        raise CredentialsRefused("the token file is not valid JSON. kx will not use or replace it, and "
+                                   "nothing was sent. Remove it (in kx's config directory), then run `kx login`.")
+    return data if isinstance(data, dict) else {}
 
 
 def _write_file(data: dict) -> None:
-    p = creds_path()
-    p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_name(p.name + ".tmp")
-    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0)
-    fd = os.open(tmp, flags, 0o600)  # owner-only from the first byte on POSIX
-    with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        json.dump(data, fh, indent=2)
-    if os.name != "nt":
-        os.chmod(tmp, stat.S_IRUSR | stat.S_IWUSR)
-    os.replace(tmp, p)
+    # Owner-only from the first byte, a fresh temp file (O_EXCL), then os.replace.
+    config.write_text_atomic(creds_path(), json.dumps(data, indent=2), private=True)
+
+
+class StoreError(ApiError):
+    """The keyring or the token file could not be read or changed."""
+
+
+def load_stored(endpoint: str) -> tuple[str | None, str | None]:
+    """(token, where) from the keyring or the file, ignoring KX_TOKEN, for logout.
+    Unlike load(), keyring errors are raised (StoreError), not swallowed."""
+    endpoint = endpoint.rstrip("/")
+    kr = _keyring(any_store=True)
+    if kr is not None:
+        try:
+            tok = kr.get_password(SERVICE, endpoint)
+        except Exception as exc:  # noqa: BLE001 - any keyring backend error
+            raise StoreError(f"the keyring could not be read ({exc.__class__.__name__})")
+        if tok:
+            return tok, "keyring"
+    tok = _read_file().get(endpoint)  # CredentialsRefused if the file is refused
+    return (tok, "file") if tok else (None, None)
+
+
+def remove_stored(endpoint: str, where: str) -> None:
+    """Remove the stored token; raise StoreError if it could not be removed."""
+    endpoint = endpoint.rstrip("/")
+    if where == "keyring":
+        kr = _keyring(any_store=True)
+        try:
+            kr.delete_password(SERVICE, endpoint)
+        except Exception as exc:  # noqa: BLE001
+            raise StoreError(f"the keyring entry could not be removed ({exc.__class__.__name__})")
+        # a copy in the file (from an older kx) goes too
+    try:
+        data = _read_file()
+        if endpoint in data:
+            del data[endpoint]
+            _write_file(data)
+    except CredentialsRefused as exc:
+        if where == "keyring":
+            raise StoreError(f"it was removed from the keyring, but {str(exc).split('. kx will')[0]}")
+        raise
+    except OSError as exc:
+        raise StoreError(f"the token file could not be updated ({exc.strerror or exc.__class__.__name__})")
+
+
+def check_store() -> None:
+    """Raise CredentialsRefused now if the token file is refused. Checked whatever
+    the backend: saving to the keyring also removes the token from the file."""
+    _read_file()
 
 
 def store_name() -> str:
@@ -92,12 +162,12 @@ def save(endpoint: str, token: str) -> str:
     return str(creds_path())
 
 
-def load(endpoint: str) -> str | None:
+def load(endpoint: str, any_store: bool = False) -> str | None:
     env = os.environ.get("KX_TOKEN")
     if env:
         return env.strip()
     endpoint = endpoint.rstrip("/")
-    kr = _keyring()
+    kr = _keyring(any_store)
     if kr is not None:
         try:
             tok = kr.get_password(SERVICE, endpoint)
@@ -130,10 +200,13 @@ def _forget_file(endpoint: str) -> None:
         _write_file(data)
 
 
-def delete(endpoint: str) -> bool:
+def delete(endpoint: str, any_store: bool = False) -> bool:
+    """Remove the token from the keyring, then from the file. If the file is
+    refused after the keyring copy was removed, CredentialsRefused says so
+    (keyring_removed=True), so the caller can report what actually happened."""
     endpoint = endpoint.rstrip("/")
     found = False
-    kr = _keyring()
+    kr = _keyring(any_store)
     if kr is not None:
         try:
             if kr.get_password(SERVICE, endpoint):
@@ -141,7 +214,12 @@ def delete(endpoint: str) -> bool:
                 found = True
         except Exception:
             pass
-    if _read_file().get(endpoint):
+    try:
+        data = _read_file()
+    except CredentialsRefused as exc:
+        exc.keyring_removed = found
+        raise
+    if data.get(endpoint):
         _forget_file(endpoint)
         found = True
     return found
