@@ -22,9 +22,13 @@ class Api(BaseHTTPRequestHandler):
         self.rfile.read(int(self.headers.get("Content-Length") or 0)); self._reply(200, {"answer": "ok", "citations": []})
     def do_DELETE(self): self._reply(200, {"ok": True})
 class Px(Api):
-    def do_GET(self): self.server.seen.append(self.path); self._reply(502, {})
+    def do_GET(self):
+        self.server.seen.append(self.path)
+        if self.headers.get("Authorization") or self.headers.get("Proxy-Authorization"):
+            self.server.auth.append(self.path)
+        self._reply(502, {})
     do_POST = do_DELETE = do_CONNECT = do_GET
-api = ThreadingHTTPServer(("127.0.0.1", 0), Api); px = ThreadingHTTPServer(("127.0.0.1", 0), Px); px.seen = []
+api = ThreadingHTTPServer(("127.0.0.1", 0), Api); px = ThreadingHTTPServer(("127.0.0.1", 0), Px); px.seen, px.auth = [], []
 for s in (api, px): threading.Thread(target=s.serve_forever, daemon=True).start()
 port = api.server_address[1]
 tmp = tempfile.mkdtemp(prefix="kxcred-")
@@ -81,6 +85,23 @@ os.chmod(cfg_file, 0o600)
 for j in ([], ["--json"]):
     for a in (["config", "show"], ["doctor", "--offline"], ["whoami"], ["config", "get", "endpoint"]):
         run([*a, *j])
+# Black-box QA: ambiguous endpoints and Ollama URLs, through every entry point.
+AMBIGUOUS = [f"http://localhost.:{port}", f"http://U:AMBCANARY15@X@127.0.0.1:{port}",
+             f"http://u:AMBCANARY15@127.0.0.1:{port}", f"http://U:AMBCANARY15@localhost.:{port}",
+             f"http://127.000.000.001:{port}", f"http://0x7f.0.0.1:{port}", f"http://127.1:{port}"]
+CANARIES.append("AMBCANARY15")
+for url in AMBIGUOUS:
+    run(["config", "set", "endpoint", url, "--json"])
+    run(["config", "set", "ollama_url", url, "--json"])
+    for a in (["login", "--token-stdin", "--endpoint", url], ["whoami", "--json", "--endpoint", url]):
+        run(a, stdin=TOKEN + "\n")
+    env = dict(base, KINETIXAI_ENDPOINT=url, OLLAMA_HOST=url, KX_TOKEN=TOKEN)
+    for a in (["whoami", "--json"], ["ask", "q", "--json"], ["rag", "ask", "LoRA", "--json"], ["doctor", "--json"]):
+        run(a, env=env)
+run(["config", "set", "endpoint", f"http://LOCALHOST:{port}"])
+for a in (["whoami", "--json"], ["ask", "q", "--json"]):
+    run(a, env=dict(base, KX_TOKEN=TOKEN))
+print("proxy requests carrying credentials:", len(px.auth))
 errors = [t for a, t in out if "--json" in a and '"ok": false' in t]
 print("--json error objects checked:", len(errors))
 leaks = [(a, c) for a, t in out for c in CANARIES if c in t]
@@ -90,4 +111,4 @@ for a, c in leaks[:10]:
     print("  LEAK", c, "in", a)
 masked = sum("***@" in t for _, t in out)
 print("outputs showing the masked form:", masked)
-sys.exit(1 if leaks or proxied or not masked else 0)
+sys.exit(1 if leaks or proxied or px.auth or not masked else 0)

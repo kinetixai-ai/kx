@@ -46,8 +46,8 @@ UA = net.UA  # kept for backwards compatibility
 def _client(endpoint: str | None = None) -> httpx.Client:
     """For a loopback KinetixAI endpoint (development), never use a proxy:
     the request carries the bearer token."""
-    from .rag.ollama import is_local
-    if endpoint and is_local(endpoint):
+    from .urls import is_loopback
+    if endpoint and is_loopback(endpoint):
         return net.client(direct=True)
     return net.client()
 
@@ -292,7 +292,14 @@ def _endpoint(override: str | None = None) -> str:
         except ValueError as exc:
             output.error(str(exc))
             raise typer.Exit(code=2)
-    return config.get("endpoint").rstrip("/")
+    ep = config.get("endpoint").rstrip("/")
+    if config.endpoint_refusal():
+        # Fail closed: never send the token or question to the public default
+        # when the endpoint the user configured was refused.
+        output.error(f"{config.endpoint_refusal()} (see the warning above); kx will not fall back to "
+                     f"{config.DEFAULTS['endpoint']}. Fix it, or pass --endpoint.")
+        raise typer.Exit(code=2)
+    return ep
 
 
 @app.command()

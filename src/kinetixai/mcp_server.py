@@ -165,10 +165,11 @@ def _tool(check=None):
         def wrapper(*args, **kwargs):
             from . import config
             config.load()  # notes whether the settings file is trusted
-            if fn.__name__ in ENDPOINT_TOOLS and config.refusal():
+            refused = config.refusal() or config.endpoint_refusal()
+            if fn.__name__ in ENDPOINT_TOOLS and refused:
                 # Fail closed: never fall back from the user's endpoint to the public one silently.
-                return _error_result(fn.__name__, f"{config.refusal()}, so kx will not guess which "
-                                     "KinetixAI endpoint to use. Fix the settings file and try again.")
+                return _error_result(fn.__name__, f"{refused}, so kx will not guess which "
+                                     "KinetixAI endpoint to use. Fix the settings and try again.")
             try:
                 result = fn(*args, **kwargs)
             except Exception as exc:  # noqa: BLE001 - every failure becomes a structured result

@@ -60,6 +60,24 @@
   secrets; an old stored value like that is ignored with a warning that does
   not print it. When a local Ollama answers with a redirect, `rag_ask` says
   so in its note (nothing is followed).
+- One function (`kinetixai.urls`) now decides the host of every URL kx uses
+  and whether it is this machine, using httpx's parser and requiring the
+  stdlib's to agree; the proxy bypass, the plain-http token rule, redirects
+  and labels all ask it. **Behaviour change:** URLs that parsers or resolvers
+  could read differently are refused at every entry point (`config set`,
+  stored values, `KINETIXAI_ENDPOINT`, `OLLAMA_HOST`, `--endpoint`): more than
+  one `@`, a backslash, whitespace or control characters, non-ASCII or empty
+  hosts, a trailing dot (`localhost.`), and non-canonical IPv4 (`127.1`,
+  `0x7f.0.0.1`, `127.000.000.001`).
+- **Behaviour change:** the KinetixAI endpoint never takes `user:password@`
+  (httpx would send it as Basic auth instead of the token). `ollama_url` may
+  carry it only for a remote Ollama with `allow_remote_ollama` true; it is
+  refused for a loopback Ollama. If a configured endpoint (settings file or
+  `KINETIXAI_ENDPOINT`) is refused, commands that send the token or a question
+  stop with an error instead of falling back to https://kinetixai.ai.
+- API errors whose body is not a JSON object are clean errors; a failed query
+  embedding adds a note that keyword search was used; warnings name "kx's
+  settings file (config.json)" rather than its full path.
 - A rejected URL setting or environment value is never echoed: messages say
   "the value given" with a masked form (`***@host`, `?***`). Masking covers
   scheme-less values (`u:pw@host`) and passwords containing `@` (hidden up to

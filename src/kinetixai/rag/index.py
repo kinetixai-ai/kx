@@ -399,8 +399,9 @@ def retrieve(question: str, k: int = 5, idx: dict | None = None, use_embeddings:
                 for r, (_, i) in enumerate(sims[:50]):
                     fused[i] = fused.get(i, 0.0) + 1.0 / (60 + r)
                 mode = "hybrid"
-            except net.SourceError:
-                pass
+            except net.SourceError as exc:
+                if sent is not None:  # ask() turns this into a note: never a silent fallback
+                    sent.append("fallback: " + str(exc).replace(cfg["ollama_url"], "Ollama"))
 
     best = sorted(fused, key=lambda i: -fused[i])[:k]
     out = []
@@ -439,6 +440,10 @@ def ask(question: str, k: int = 5, llm: bool = True, model: str | None = None, c
         r["sent_to_ollama"] = sorted(set(sent))
         return r
 
+    fallback = [x[len("fallback: "):] for x in sent if x.startswith("fallback: ")]
+    sent[:] = [x for x in sent if not x.startswith("fallback: ")]
+    if fallback:
+        result["note"] = f"The query embedding failed ({fallback[0]}); keyword search was used instead."
     if not passages:
         result["note"] = "No passage in your library matches that question."
         return done(result)

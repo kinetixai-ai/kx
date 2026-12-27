@@ -43,6 +43,14 @@ TOKEN_STORES = {"auto", "file"}
 KEYS = set(DEFAULTS) | {"token_store"}
 _warned: set[str] = set()
 _refusal: list[str] = []   # why config.json was ignored in this process, if it was
+_endpoint_refusal: list[str] = []  # why a configured endpoint was refused on the last load
+
+
+def endpoint_refusal() -> str | None:
+    """Set when the user configured an endpoint (settings file or KINETIXAI_ENDPOINT)
+    that kx refused: callers that would send a token or question fail closed
+    instead of silently using the public default endpoint."""
+    return _endpoint_refusal[-1] if _endpoint_refusal else None
 
 
 class ConfigRefused(Exception):
@@ -118,18 +126,21 @@ def _warn(msg: str) -> None:
         print(f"warning: {msg}", file=sys.stderr)
 
 
+def url_problem(key: str, value) -> str | None:
+    """Why `value` cannot be the URL setting `key` (kinetixai.urls decides what is
+    ambiguous). The KinetixAI endpoint never takes user:password@ (httpx would
+    send it as Basic auth instead of the token); ollama_url only for a remote host."""
+    from . import urls
+    if key == "ollama_url":
+        why = urls.problem(value, userinfo=True)
+        if not why and urls.has_userinfo(value) and urls.is_loopback(value):
+            why = "it contains user:password@, which is only allowed for a remote Ollama"
+        return why
+    return urls.problem(value)
+
+
 def valid_url(value) -> bool:
-    if not isinstance(value, str):
-        return False
-    try:
-        parts = urlsplit(value)
-        host = parts.hostname
-        parts.port  # raises ValueError on a bad port
-    except ValueError:
-        return False
-    # No query string or fragment: endpoints do not need them, and they can carry secrets (?token=...).
-    return (parts.scheme in ("http", "https") and bool(host) and not any(c.isspace() for c in value)
-            and not parts.query and not parts.fragment and "?" not in value and "#" not in value)
+    return url_problem("endpoint", value) is None
 
 
 def validate(key: str, value):
@@ -154,9 +165,10 @@ def validate(key: str, value):
         raise ValueError(f"{key} must be text.")
     value = value.strip()
     if key in URL_KEYS:
-        if not valid_url(value):
-            raise ValueError(f"{key} must be an http(s) URL like https://kinetixai.ai, with no ?query or #fragment "
-                             f"(they can hold secrets); the value given ({describe(value)}) is not.")
+        why = url_problem(key, value.rstrip("/"))
+        if why:
+            raise ValueError(f"{key} must be a plain http(s) URL like https://kinetixai.ai; the value given "
+                             f"({describe(value)}) is refused: {why}.")
         return value.rstrip("/")
     if key == "token_store" and value not in TOKEN_STORES:
         raise ValueError("token_store must be auto or file.")
@@ -203,12 +215,13 @@ def _stored(strict: bool = False) -> dict:
         if strict:
             raise ConfigRefused(f"the settings file (config.json) {problem}")
         _refusal.append(f"the settings file (config.json) {problem}")
-        _warn(f"{path} {problem}; using the default settings.")
+        _warn(f"kx's settings file (config.json) {problem}; using the default settings.")
         return {}
     return data
 
 
 def load() -> dict:
+    _endpoint_refusal.clear()
     cfg = dict(DEFAULTS)
     for key, value in _stored().items():
         if key not in KEYS:
@@ -216,23 +229,33 @@ def load() -> dict:
         try:
             cfg[key] = validate(key, value)
         except ValueError as exc:
-            _warn(f"ignoring {key} in {config_path()}: {exc} Using {DEFAULTS.get(key, 'the default')!r}.")
+            if key == "endpoint":
+                _endpoint_refusal.append("the endpoint in kx's settings file was refused")
+            _warn(f"ignoring {key} in kx's settings file (config.json): {exc} "
+                  f"Using {DEFAULTS.get(key, 'the default')!r}.")
     # environment wins, so CI and scripts can override without writing a file
     env = os.environ.get("KINETIXAI_ENDPOINT")
     if env:
-        if valid_url(env):
-            cfg["endpoint"] = env.rstrip("/")
+        why = url_problem("endpoint", env.strip().rstrip("/"))
+        if not why:
+            cfg["endpoint"] = env.strip().rstrip("/")
+            _endpoint_refusal.clear()  # a valid environment value wins
         else:
-            _warn(f"ignoring KINETIXAI_ENDPOINT: the value given ({describe(env)}) is not an http(s) URL "
-                  "without ?query or #fragment.")
+            _endpoint_refusal.append("KINETIXAI_ENDPOINT was refused")
+            _warn(f"ignoring KINETIXAI_ENDPOINT: the value given ({describe(env)}) is refused: {why}.")
     host = os.environ.get("OLLAMA_HOST")
     if host:
         url = normalise_ollama(host)
-        if valid_url(url):
+        why = url_problem("ollama_url", url)
+        if not why:
             cfg["ollama_url"] = url
         else:
-            _warn(f"ignoring OLLAMA_HOST: the value given ({describe(url)}) is not a host or URL "
-                  "without ?query or #fragment.")
+            _warn(f"ignoring OLLAMA_HOST: the value given ({describe(url)}) is refused: {why}.")
+    from . import urls
+    if urls.has_userinfo(cfg["ollama_url"]) and not cfg.get("allow_remote_ollama"):
+        _warn("ignoring ollama_url with user:password@: that is only used for a remote Ollama with "
+              "allow_remote_ollama true. Using the default.")
+        cfg["ollama_url"] = DEFAULTS["ollama_url"]
     return cfg
 
 

@@ -25,10 +25,14 @@ def is_loopback_host(host: str | None) -> bool:
 
 
 def _loopback(url: str) -> bool:
-    try:
-        return is_loopback_host(urlparse(url).hostname)
-    except ValueError:
-        return False
+    from .urls import is_loopback
+    return is_loopback(url)  # the one host decision every client uses
+
+
+def _err(data) -> str | None:
+    """The API's error message, whatever shape the body has."""
+    e = data.get("error") if isinstance(data, dict) else None
+    return e if isinstance(e, str) and e.strip() else None
 
 
 class KinetixApi:
@@ -38,6 +42,10 @@ class KinetixApi:
         self.token = token
         from .config import redact_url
         self.shown = redact_url(self.endpoint)  # for messages: no password
+        from .urls import problem
+        why = problem(self.endpoint)
+        if why:
+            raise ApiError(f"the endpoint ({self.shown}) is refused: {why}. Fix it with `kx config set endpoint`.")
         try:
             scheme = urlparse(self.endpoint).scheme
         except ValueError:
@@ -74,11 +82,11 @@ class KinetixApi:
         except ValueError:
             data = {}
         if r.status_code == 401:
-            raise ApiError(data.get("error") or "not signed in. Run `kx login`.", 401)
+            raise ApiError(_err(data) or "not signed in. Run `kx login`.", 401)
         if r.status_code == 429:
             raise ApiError("rate limited by KinetixAI. Wait a minute and try again.", 429)
         if r.status_code >= 400:
-            raise ApiError(data.get("error") or f"API returned {r.status_code}", r.status_code)
+            raise ApiError(_err(data) or f"API returned {r.status_code}", r.status_code)
         if isinstance(data, dict) and data.get("ok") is False and data.get("error"):
             raise ApiError(data["error"], r.status_code)
         return data if isinstance(data, dict) else {"data": data}

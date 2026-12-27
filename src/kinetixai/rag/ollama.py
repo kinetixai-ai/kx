@@ -6,40 +6,14 @@ from urllib.parse import urlparse
 import httpx
 
 from .. import net
-from ..api import is_loopback_host
 
 SOURCE = "Ollama"
 
 
-def _loopback(host: str | None) -> bool:
-    host = (host or "").strip("[]")
-    if is_loopback_host(host):
-        return True
-    try:
-        import ipaddress
-        ip = ipaddress.ip_address(host)
-        mapped = getattr(ip, "ipv4_mapped", None)
-        return bool(mapped and mapped.is_loopback)
-    except ValueError:
-        return False
-
-
 def is_local(url: str) -> bool:
-    """True only when the URL certainly points at this machine. The host must
-    be loopback by both the stdlib parser and httpx's (which sends the
-    request); a backslash, more than one '@' or any parse error is not local.
-    Anything ambiguous counts as remote, which only ever turns Ollama off for
-    agent requests."""
-    if not isinstance(url, str) or "\\" in url or url.count("@") > 1:
-        return False
-    try:
-        a = urlparse(url).hostname
-        b = httpx.URL(url).host
-    except (ValueError, httpx.InvalidURL):
-        return False
-    if not a or a.endswith(".") or (b or "").endswith("."):  # "localhost." can go to DNS
-        return False
-    return a.lower().strip("[]") == (b or "").lower().strip("[]") and _loopback(a) and _loopback(b)
+    """True only when the URL certainly points at this machine (kinetixai.urls)."""
+    from ..urls import is_loopback
+    return is_loopback(url)
 
 
 def client(url: str, timeout: httpx.Timeout) -> httpx.Client:

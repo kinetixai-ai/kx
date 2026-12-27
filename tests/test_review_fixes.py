@@ -122,7 +122,7 @@ def test_bad_env_endpoint_ignored(monkeypatch, capsys):
 
 def test_bad_endpoint_override_is_usage_error():
     res = runner.invoke(cli.app, ["whoami", "--endpoint", "https://[bad"])
-    assert res.exit_code == 2 and "the value given (https://[bad) is not" in res.stderr
+    assert res.exit_code == 2 and "the value given (https://[bad) is refused" in res.stderr
 
 
 def test_invalid_url_at_use_is_clean():

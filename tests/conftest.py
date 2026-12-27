@@ -41,6 +41,7 @@ def isolated(tmp_path, monkeypatch):
     from kinetixai import config
     monkeypatch.setattr(config, "_warned", set())  # one-per-process warnings: per test here
     monkeypatch.setattr(config, "_refusal", [])
+    monkeypatch.setattr(config, "_endpoint_refusal", [])
     monkeypatch.setattr(ollama, "models", lambda url, client=None, why=None: None)
 
     def no_network(*a, **k):
