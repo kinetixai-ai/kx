@@ -590,3 +590,175 @@ def test_mcp_library_results_and_llm_answers_are_marked_untrusted(notes, monkeyp
     err, out = _call(mcp_server.build_server(private_rag=True), "rag_ask", {"question": "what does LoRA freeze?"})
     assert not err and out["answer"] and out["answer_trust"] == "untrusted"
     assert "any answer written from them" in out["trust_note"]
+
+
+# ── fifth review: proxies, URL parsing, settings refusal, masking ─────────
+
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+
+class _Recorder(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def _reply(self, code, body):
+        data = json.dumps(body).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _record(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        self.server.seen.append((self.command, self.path, self.rfile.read(n).decode("utf-8", "replace")))
+
+
+class _FakeOllama(_Recorder):
+    def do_GET(self):
+        self._record()
+        self._reply(200, {"models": [{"name": "llama3.1:latest"}, {"name": "nomic-embed-text:latest"}]})
+
+    def do_POST(self):
+        self._record()
+        if self.path == "/api/embed":
+            n = len(json.loads(self.server.seen[-1][2])["input"])
+            self._reply(200, {"embeddings": [[1.0, 0.0]] * n})
+        else:
+            self._reply(200, {"message": {"content": "LoRA freezes the weights [1]."}})
+
+
+class _Proxy(_Recorder):
+    def do_GET(self):
+        self._record()
+        self._reply(502, {})
+    do_POST = do_CONNECT = do_GET
+
+
+@pytest.fixture
+def servers():
+    out = []
+    for handler in (_FakeOllama, _Proxy):
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        srv.seen = []
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        out.append(srv)
+    yield out
+    for srv in out:
+        srv.shutdown()
+        srv.server_close()
+
+
+@pytest.fixture
+def proxied(monkeypatch, servers):
+    """Every proxy variable points at the recording proxy; NO_PROXY unset."""
+    _, proxy = servers
+    url = f"http://127.0.0.1:{proxy.server_address[1]}"
+    for var in ("ALL_PROXY", "HTTP_PROXY", "HTTPS_PROXY", "all_proxy", "http_proxy", "https_proxy"):
+        monkeypatch.setenv(var, url)
+    from conftest import REAL_OLLAMA_MODELS
+    from kinetixai.rag import ollama
+    monkeypatch.setattr(ollama, "models", REAL_OLLAMA_MODELS)
+    return servers
+
+
+@pytest.mark.parametrize("host", ["localhost", "127.0.0.1"])
+def test_local_ollama_requests_never_go_through_a_proxy(proxied, host):
+    from kinetixai.rag import ollama
+    target, proxy = proxied
+    assert ollama.models(f"http://{host}:{target.server_address[1]}") == ["llama3.1:latest", "nomic-embed-text:latest"]
+    assert [s[1] for s in target.seen] == ["/api/tags"] and proxy.seen == []
+
+
+def test_private_rag_text_reaches_only_the_local_ollama_with_a_proxy_set(proxied, notes):
+    pytest.importorskip("mcp")
+    target, proxy = proxied
+    root, _ = notes
+    config.set_value("ollama_url", f"http://localhost:{target.server_address[1]}")
+    rag_index.build(extra_paths=[str(root)])                       # embeddings while indexing
+    err, out = _call(mcp_server.build_server(private_rag=True), "rag_ask", {"question": "what does LoRA freeze?"})
+    assert not err and out["answer"] == "LoRA freezes the weights [1]." and out["local"] is True
+    paths = [s[1] for s in target.seen]
+    assert "/api/embed" in paths and "/api/chat" in paths and paths.count("/api/embed") >= 2  # index + query
+    assert proxy.seen == []
+    assert any("LoRA freezes" in s[2] for s in target.seen if s[1] == "/api/chat")
+
+
+def test_an_opted_in_remote_ollama_keeps_the_users_proxy(proxied):
+    from kinetixai.rag import ollama
+    _, proxy = proxied
+    assert ollama.models("http://ollama.remote.example:11434") is None  # the proxy answers 502
+    assert proxy.seen and "ollama.remote.example" in proxy.seen[0][1]
+
+
+@pytest.mark.parametrize("url,local", [
+    ("http://localhost:11434", True),
+    ("http://127.0.0.1:11434", True),
+    ("http://[::1]:11434", True),
+    ("http://[::ffff:127.0.0.1]:11434", True),
+    ("http://user:pw@localhost:11434", True),
+    ("http://127.1:11434", False),                 # parsers disagree: treated as remote
+    ("http://0.0.0.0:11434", False),
+    ("http://localhost.:11434", False),            # may be resolved through DNS
+    ("http://127.0.0.1@evil.example", False),
+    ("http://evil.example\\@127.0.0.1", False),
+    ("http://127.0.0.1:11434@evil.example", False),
+    ("http://a@b@127.0.0.1", False),
+    ("http://localhost.evil.example", False),
+    ("http://127.evil.example", False),
+    ("not a url", False),
+])
+def test_loopback_variants(url, local):
+    from kinetixai.rag import ollama
+    assert ollama.is_local(url) is local
+
+
+def test_parsers_must_agree_on_the_host(monkeypatch):
+    """A URL the stdlib parser calls loopback but httpx would send elsewhere is remote."""
+    import httpx
+    from kinetixai.rag import ollama
+
+    class Other:
+        host = "evil.example"
+    monkeypatch.setattr(httpx, "URL", lambda u: Other())
+    assert ollama.is_local("http://127.0.0.1:11434") is False
+
+
+@pytest.mark.skipif(not POSIX, reason="POSIX modes")
+def test_refused_settings_are_reported_and_config_set_keeps_the_file(capsys):
+    path = config.set_value("endpoint", "https://research.example.org")
+    config.set_value("ollama_model", "qwen2.5")
+    path.chmod(0o666)
+    before = path.read_bytes()
+    with pytest.raises(config.ConfigRefused):
+        config.set_value("limit", 5)
+    assert path.read_bytes() == before                          # nothing dropped or rewritten
+    res = runner.invoke(cli.app, ["config", "set", "limit", "5"])
+    assert res.exit_code == 1 and "Nothing was changed" in res.stderr and path.read_bytes() == before
+    # MCP: the refusal is reported in the tool result, never silently ignored.
+    pytest.importorskip("mcp")
+    err, out = _call(mcp_server.build_server(), "library_search", {"query": "x"})
+    assert not err and any("settings file" in w and "default settings" in w for w in out["warnings"])
+
+
+def test_endpoint_tools_fail_closed_when_settings_are_refused(monkeypatch):
+    pytest.importorskip("mcp")
+    monkeypatch.setattr(mcp_server, "ENDPOINT_TOOLS", {"library_search"})  # stand-in for 0.3's endpoint tools
+    monkeypatch.setattr(config, "load", lambda: config._refusal.append("the settings file (config.json) x") or {})
+    err, out = _call(mcp_server.build_server(), "library_search", {"query": "x"})
+    assert err and "will not guess which KinetixAI endpoint" in out["error"]
+
+
+def test_passwords_in_urls_are_masked_everywhere(notes):
+    url = "http://bob:hunter2@gpu.example:11434"
+    assert config.redact_url(url) == "http://bob:***@gpu.example:11434"
+    config.set_value("ollama_url", url)
+    for args in (["config", "show"], ["config", "show", "--json"], ["config", "get", "ollama_url"],
+                 ["config", "set", "ollama_url", url], ["doctor", "--json", "--offline"]):
+        res = runner.invoke(cli.app, args)
+        assert "hunter2" not in res.stdout + res.stderr, args
+    with pytest.raises(rag_index.RagError) as exc:
+        rag_index.build(extra_paths=[str(notes[0])], embeddings=True)
+    assert "hunter2" not in str(exc.value) and "bob:***@gpu.example" in str(exc.value)
+    assert "allow_remote_ollama" in runner.invoke(cli.app, ["config", "set", "--help"]).stdout

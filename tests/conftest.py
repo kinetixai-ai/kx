@@ -12,6 +12,8 @@ import pytest
 from kinetixai import net
 from kinetixai.rag import ollama
 
+REAL_OLLAMA_MODELS = ollama.models  # conftest fakes it; real-server tests restore it
+
 # Proxy settings from the machine running the tests must not leak in: httpx
 # and urllib read both spellings, and lower case wins over upper case.
 PROXY_VARS = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
@@ -37,6 +39,7 @@ def isolated(tmp_path, monkeypatch):
     monkeypatch.setattr(net, "_sleep", lambda s: None)
     from kinetixai import config
     monkeypatch.setattr(config, "_warned", set())  # one-per-process warnings: per test here
+    monkeypatch.setattr(config, "_refusal", [])
     monkeypatch.setattr(ollama, "models", lambda url, client=None: None)
 
     def no_network(*a, **k):

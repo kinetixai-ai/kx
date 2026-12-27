@@ -80,7 +80,7 @@ def run(offline: bool = False) -> dict:
     url = cfg["ollama_url"]
     installed = ollama.models(url)
     checks["ollama"] = {
-        "url": url,
+        "url": config.redact_url(url),
         "running": installed is not None,
         "local": ollama.is_local(url),
         "binary": shutil.which("ollama"),

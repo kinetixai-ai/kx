@@ -41,6 +41,39 @@ URL_KEYS = {"endpoint", "ollama_url"}
 TOKEN_STORES = {"auto", "file"}
 KEYS = set(DEFAULTS) | {"token_store"}
 _warned: set[str] = set()
+_refusal: list[str] = []   # why config.json was ignored in this process, if it was
+
+
+class ConfigRefused(Exception):
+    """config.json exists but is not trusted; message is path-free."""
+
+
+def refusal() -> str | None:
+    """Why the settings file was ignored (defaults used), or None."""
+    return _refusal[-1] if _refusal else None
+
+
+def redact_url(url):
+    """A URL with any password replaced by ***, for display."""
+    if not isinstance(url, str) or "@" not in url:
+        return url
+    try:
+        p = urlsplit(url)
+        if p.password is None and p.username is None:
+            return url
+        host = p.hostname or ""
+        if ":" in host:
+            host = f"[{host}]"
+        user = (p.username or "") + (":***" if p.password is not None else "")
+        netloc = f"{user}@{host}" + (f":{p.port}" if p.port else "")
+        return p._replace(netloc=netloc).geturl()
+    except ValueError:
+        return "(invalid URL)"
+
+
+def display(cfg: dict) -> dict:
+    """Settings for printing: URL passwords masked."""
+    return {k: (redact_url(v) if k in URL_KEYS else v) for k, v in cfg.items()}
 
 
 def _warn(msg: str) -> None:
@@ -106,13 +139,17 @@ def config_path() -> Path:
     return config_dir() / "config.json"
 
 
-def _stored() -> dict:
+def _stored(strict: bool = False) -> dict:
     path = config_path()
+    _refusal.clear()  # re-checked on every load: a fixed file is trusted again
     try:
         # Same rules as the library and index: a config another user owns or can
         # change (it picks where kx sends text, e.g. ollama_url) is not used.
         raw = read_private_bytes(path, MAX_CONFIG_BYTES)
     except UnsafeFile as exc:
+        if strict:
+            raise ConfigRefused(f"the settings file {exc}")
+        _refusal.append(f"the settings file {exc}")
         _warn(f"the settings file {exc}; using the default settings.")
         return {}
     if raw is None:
@@ -178,7 +215,9 @@ def get(key: str, default=None):
 
 
 def set_value(key: str, value) -> Path:
-    stored = _stored()
+    """Raises ConfigRefused (nothing written) when the current file is not
+    trusted, so its other settings are never silently dropped."""
+    stored = _stored(strict=True)
     stored[key] = value
     return save(stored)
 

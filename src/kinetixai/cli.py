@@ -690,9 +690,10 @@ def config_show(json_out: bool = JSON) -> None:
     """Print the current settings and config file path."""
     cfg = config.load()
     if json_out:
-        output.emit_json({"settings": cfg, "path": str(config.config_path()), "data_dir": str(config.data_dir())})
+        output.emit_json({"settings": config.display(cfg), "path": str(config.config_path()),
+                          "data_dir": str(config.data_dir()), "settings_file_ignored": config.refusal()})
         return
-    for k, v in cfg.items():
+    for k, v in config.display(cfg).items():
         output.console.print(f"{k} = {v}")
     output.console.print(f"[dim]{config.config_path()}[/dim]")
 
@@ -704,26 +705,33 @@ def config_get(key: str = typer.Argument(..., metavar="KEY"), json_out: bool = J
     if key not in cfg:
         output.error(f"unknown setting {key!r}. Settings: {', '.join(sorted(config.KEYS))}")
         raise typer.Exit(code=1)
+    shown = config.display(cfg)[key]
     if json_out:
-        output.emit_json({key: cfg[key]})
+        output.emit_json({key: shown})
     else:
-        output.console.print(str(cfg[key]))
+        output.console.print(str(shown))
 
 
 @config_app.command("set")
 def config_set(key: str = typer.Argument(..., metavar="KEY"), value: str = typer.Argument(..., metavar="VALUE"),
                json_out: bool = JSON) -> None:
-    """Change one setting: endpoint, limit, ollama_url, ollama_model, embed_model, token_store (auto|file)."""
+    """Change one setting: endpoint, limit, ollama_url, ollama_model, embed_model, token_store (auto|file),
+    allow_remote_ollama (true|false: let agent requests use a non-local Ollama; off by default)."""
     try:
         val = config.validate(key, value)
     except ValueError as exc:
         output.error(str(exc))
         raise typer.Exit(code=2)
-    path = config.set_value(key, val)
+    try:
+        path = config.set_value(key, val)
+    except config.ConfigRefused as exc:
+        output.error(f"{exc}. Nothing was changed; fix the file first (it keeps your other settings).")
+        raise typer.Exit(code=1)
+    shown = config.redact_url(val) if key in config.URL_KEYS else val
     if json_out:
-        output.emit_json({key: val, "path": str(path)})
+        output.emit_json({key: shown, "path": str(path)})
     else:
-        output.console.print(f"[green]set[/green] {key} = {val}  [dim]{path}[/dim]", soft_wrap=True)
+        output.console.print(f"[green]set[/green] {key} = {shown}  [dim]{path}[/dim]", soft_wrap=True)
 
 
 # ── helpers ───────────────────────────────────────────────────────────────

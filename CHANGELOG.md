@@ -37,6 +37,17 @@
   question and passage text to Ollama only when it is on this machine unless
   it is true; otherwise the agent gets passages only. The Ollama URL is never
   returned to the agent, and user:password is removed from it in CLI output.
+- Fix: requests to a local Ollama ignore HTTP_PROXY / ALL_PROXY (httpx
+  sends even localhost through them when NO_PROXY does not cover it), so text
+  meant for this machine never goes through a proxy. A remote Ollama the user
+  allowed keeps the user's proxy settings. "Local" means loopback by both the
+  stdlib's and httpx's URL parsers (localhost, 127.0.0.0/8, ::1,
+  ::ffff:127.0.0.1); anything ambiguous (a backslash, several "@", 127.1,
+  0.0.0.0, a trailing dot) counts as remote, so agents do not use it.
+- A refused settings file is reported in every MCP tool result (`warnings`),
+  and `kx config set` refuses to rewrite it (exit 1, nothing changed) instead
+  of dropping the other settings. Passwords in URLs are masked in
+  `kx config show/get/set`, `kx doctor` and errors.
 - kx tightens only directories it manages (the platform data/config folders
   and `rag`/`pdfs`), through a handle (no link following), keeping setgid; a
   `KX_DATA_DIR`/`KX_CONFIG_DIR` the user chose is left alone with a notice.

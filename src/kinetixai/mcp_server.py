@@ -50,6 +50,11 @@ TOOLS = ["search_papers", "get_paper", "find_code", "find_models", "find_dataset
 PRIVATE_TOOLS = ["rag_ask"]
 
 
+# Tools that call the KinetixAI endpoint from the settings: they fail closed
+# when the settings file is not trusted (none in 0.2.2).
+ENDPOINT_TOOLS: set[str] = set()
+
+
 def tool_names(private_rag: bool = False) -> list[str]:
     return TOOLS + (PRIVATE_TOOLS if private_rag else [])
 
@@ -149,13 +154,22 @@ def _tool(check=None):
     def deco(fn):
         @functools.wraps(fn)
         def wrapper(*args, **kwargs):
+            from . import config
+            config.load()  # notes whether the settings file is trusted
+            if fn.__name__ in ENDPOINT_TOOLS and config.refusal():
+                # Fail closed: never fall back from the user's endpoint to the public one silently.
+                return _error_result(fn.__name__, f"{config.refusal()}, so kx will not guess which "
+                                     "KinetixAI endpoint to use. Fix the settings file and try again.")
             try:
                 result = fn(*args, **kwargs)
             except Exception as exc:  # noqa: BLE001 - every failure becomes a structured result
                 return _error_result(fn.__name__, _exc_message(exc))
             if not isinstance(result, dict):  # already a CallToolResult
                 return result
-            message = check(result) if check else None
+            message = check(result) if check else None  # before the note below, which is not a source failure
+            if config.refusal():
+                result["warnings"] = list(result.get("warnings") or []) + [
+                    f"{config.refusal()}; default settings were used."]
             if message:
                 return _error_result(fn.__name__, message, result)
             return result

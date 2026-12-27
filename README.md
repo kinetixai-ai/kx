@@ -85,6 +85,8 @@ nothing leaves the machine; if `ollama_url`/`OLLAMA_HOST` points elsewhere, kx
 says so on every answer. For agents (`kx mcp --private-rag`) kx never sends
 your documents' text to a non-local Ollama unless you allow it with
 `kx config set allow_remote_ollama true`; the agent never sees the Ollama URL.
+Requests to a local Ollama never use your HTTP proxy settings; a remote one
+you allowed does. Passwords in URLs are masked whenever kx prints a setting.
 
 ## MCP tools
 

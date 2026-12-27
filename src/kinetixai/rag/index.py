@@ -265,7 +265,7 @@ def build(extra_paths: list[str] | None = None, embeddings: bool | None = None,
         want = cfg["embed_model"]
         if installed is None:
             if embeddings:
-                raise RagError(f"Ollama is not running at {url}. Start it, or index without --embeddings.")
+                raise RagError(f"Ollama is not running at {config.redact_url(url)}. Start it, or index without --embeddings.")
         elif not ollama.has_model(installed, want):
             msg = f"embedding model {want} not pulled; run: ollama pull {want}"
             if embeddings:
@@ -281,7 +281,7 @@ def build(extra_paths: list[str] | None = None, embeddings: bool | None = None,
             if reused:
                 warnings.append(f"reused {reused} cached embedding(s) from the previous index "
                                 "(start clean with --forget-all-paths)")
-            with httpx.Client(timeout=httpx.Timeout(300.0, connect=5.0)) as cl:
+            with ollama.client(url, httpx.Timeout(300.0, connect=5.0)) as cl:
                 for start in range(0, len(todo), EMBED_BATCH):
                     batch = todo[start:start + EMBED_BATCH]
                     vecs = ollama.embed(url, want, [c["text"] for c in batch], cl)
@@ -321,13 +321,14 @@ def build(extra_paths: list[str] | None = None, embeddings: bool | None = None,
 
 def _redact(url: str) -> str:
     """The URL without user:password, for anything shown or returned."""
-    from urllib.parse import urlsplit, urlunsplit
+    from urllib.parse import urlsplit
     try:
         p = urlsplit(url)
-        if p.username or p.password:
+        if p.username is not None or p.password is not None:
             host = p.hostname or ""
-            netloc = host + (f":{p.port}" if p.port else "")
-            return urlunsplit((p.scheme, netloc, p.path, p.query, p.fragment))
+            if ":" in host:
+                host = f"[{host}]"
+            return p._replace(netloc=host + (f":{p.port}" if p.port else "")).geturl()
     except ValueError:
         return "(invalid URL)"
     return url
@@ -383,7 +384,7 @@ def retrieve(question: str, k: int = 5, idx: dict | None = None, use_embeddings:
         installed = ollama.models(cfg["ollama_url"])
         if installed is not None and ollama.has_model(installed, idx["embed_model"]):
             try:
-                with httpx.Client(timeout=httpx.Timeout(60.0, connect=5.0)) as cl:
+                with ollama.client(cfg["ollama_url"], httpx.Timeout(60.0, connect=5.0)) as cl:
                     q = ollama.embed(cfg["ollama_url"], idx["embed_model"], [question], cl)[0]
                 n = math.sqrt(sum(x * x for x in q)) or 1.0
                 q = [x / n for x in q]
@@ -459,7 +460,7 @@ def ask(question: str, k: int = 5, llm: bool = True, model: str | None = None, c
         {"role": "user", "content": f"Passages:\n{context}\n\nQuestion: {question}"},
     ]
     try:
-        with httpx.Client(timeout=httpx.Timeout(600.0, connect=5.0)) as cl:
+        with ollama.client(url, httpx.Timeout(600.0, connect=5.0)) as cl:
             result["answer"] = ollama.chat(url, model, messages, cl) or None
         result["model"] = model
     except net.SourceError as exc:
