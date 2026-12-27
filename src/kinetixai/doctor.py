@@ -78,8 +78,10 @@ def run(offline: bool = False) -> dict:
         checks["extras"][extra] = {"module": mod, "installed": importlib.util.find_spec(mod) is not None, "for": why}
 
     url = cfg["ollama_url"]
-    installed = ollama.models(url)
+    why: list = []
+    installed = ollama.models(url, why=why)
     checks["ollama"] = {
+        "note": why[0] if why else None,
         "url": config.redact_url(url),
         "running": installed is not None,
         "local": ollama.is_local(url),
@@ -94,7 +96,14 @@ def run(offline: bool = False) -> dict:
         from .urls import is_loopback
         t = httpx.Timeout(6.0, connect=4.0)
         with net.client(timeout=t) as c, net.client(timeout=t, direct=is_loopback(endpoint)) as ep_client:
+            refused = config.endpoint_refusal() or (config.refusal() and not os.environ.get("KINETIXAI_ENDPOINT"))
             for name, probe in PROBES:
+                if not probe and refused:
+                    # Same rule as ask/login: never probe the public default in place of a refused setting.
+                    checks["network"].append({"name": name, "url": None, "ok": False, "status": None,
+                                              "error": "skipped: the configured endpoint or settings file was "
+                                                       "refused (see the warning); nothing was sent"})
+                    continue
                 # the KinetixAI endpoint probe never goes through a proxy when the endpoint is loopback
                 checks["network"].append(_probe(name, probe or f"{endpoint}/api/auth/me", c if probe else ep_client))
     checks["advice"] = advice(checks)

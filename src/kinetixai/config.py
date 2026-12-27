@@ -262,9 +262,11 @@ def load() -> dict:
 def normalise_ollama(host: str) -> str:
     """OLLAMA_HOST may be '0.0.0.0', '127.0.0.1:11434' or a full URL."""
     host = host.strip().rstrip("/")
-    if not host.startswith(("http://", "https://")):
-        host = "http://" + host
-    scheme, rest = host.split("://", 1)
+    if "://" in host:
+        scheme, rest = host.split("://", 1)
+        scheme = scheme.lower()  # HTTP://... is http; any other scheme stays and is refused later
+    else:
+        scheme, rest = "http", host
     if rest.startswith("0.0.0.0"):
         rest = "localhost" + rest[len("0.0.0.0"):]
     if ":" not in rest.split("/", 1)[0]:

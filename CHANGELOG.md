@@ -68,7 +68,17 @@
   stored values, `KINETIXAI_ENDPOINT`, `OLLAMA_HOST`, `--endpoint`): more than
   one `@`, a backslash, whitespace or control characters, non-ASCII or empty
   hosts, a trailing dot (`localhost.`), and non-canonical IPv4 (`127.1`,
-  `0x7f.0.0.1`, `127.000.000.001`).
+  `0x7f.0.0.1`, `127.000.000.001`), percent-encoded hosts
+  (`%6c%6fcalhost`), the unspecified addresses `0.0.0.0` and `[::]`
+  (`OLLAMA_HOST=0.0.0.0` still means localhost, as in Ollama), and schemes
+  other than http/https in any case (`HTTP://` is fine; `file://` is not).
+- **Behaviour change (CLI):** `kx rag ask` and `kx rag index` follow the same
+  rule as agents: a non-local Ollama is used only with `allow_remote_ollama`
+  true; otherwise passages only / a keyword index, with a note. `rag index`
+  falls back to keyword search with a note when embeddings fail (an error
+  with `--embeddings`), and `doctor` and `rag index` report an Ollama
+  redirect. `kx doctor` skips the KinetixAI probe, and says why, when the
+  configured endpoint or the settings file was refused.
 - **Behaviour change:** the KinetixAI endpoint never takes `user:password@`
   (httpx would send it as Basic auth instead of the token). `ollama_url` may
   carry it only for a remote Ollama with `allow_remote_ollama` true; it is

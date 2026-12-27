@@ -6,8 +6,9 @@ redirects, labels) asks this module, so they can never disagree.
 `problem()` refuses URLs that parsers or resolvers could read differently:
 more than one '@', a backslash, whitespace or control characters, non-ASCII
 or empty hosts, a trailing dot, non-canonical IPv4 forms (127.1, 0x7f.0.0.1,
-127.000.000.001), a ?query or #fragment, or the stdlib's and httpx's parsers
-seeing different hosts. `host()` and `is_loopback()` treat any URL with a
+127.000.000.001), percent-encoded hosts, the unspecified addresses (0.0.0.0,
+::), a scheme other than http/https (in any case), a ?query or #fragment, or
+the stdlib's and httpx's parsers seeing different hosts. `host()` and `is_loopback()` treat any URL with a
 problem as having no host / not loopback.
 """
 from __future__ import annotations
@@ -54,8 +55,10 @@ def problem(url, userinfo: bool = False) -> str | None:
         parts.port  # raises ValueError on a bad port
     except ValueError:
         return "it is not a valid URL"
-    if parts.scheme not in ("http", "https"):
+    if parts.scheme not in ("http", "https"):  # urlsplit lowercases, so HTTP:// is fine
         return "it is not an http(s) URL"
+    if "%" in parts.netloc:
+        return "its host is percent-encoded"
     if not userinfo and (parts.username is not None or parts.password is not None or "@" in parts.netloc):
         return "it contains user:password@ (not allowed here)"
     raw = parts.hostname or ""
@@ -70,6 +73,14 @@ def problem(url, userinfo: bool = False) -> str | None:
             canonical = None
         if canonical != raw:
             return "its host is a non-canonical IP address"
+    try:
+        ip = ipaddress.ip_address(raw)
+    except ValueError:
+        ip = None
+    if ip is not None:
+        mapped = getattr(ip, "ipv4_mapped", None)
+        if ip.is_unspecified or (mapped is not None and mapped.is_unspecified):
+            return "its host is the unspecified address (0.0.0.0 or ::); use localhost or 127.0.0.1"
     if _parsed_host(url) is None:
         return "its host is read differently by different URL parsers"
     return None

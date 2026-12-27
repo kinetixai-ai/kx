@@ -530,7 +530,9 @@ def test_agent_requests_never_reach_a_remote_ollama_unless_allowed(notes, monkey
     sent: list = []
     _fake_remote_ollama(monkeypatch, sent)
     config.set_value("ollama_url", "http://gpu.example:11434")
-    rag_index.build(extra_paths=[str(root)])        # the user's own CLI action: embeddings via their Ollama
+    config.set_value("allow_remote_ollama", True)   # the user's own CLI action, allowed: embeddings via their Ollama
+    rag_index.build(extra_paths=[str(root)])
+    config.set_value("allow_remote_ollama", False)
     sent.clear()
     server = mcp_server.build_server(private_rag=True)
     err, out = _call(server, "rag_ask", {"question": "what does LoRA freeze?"})
@@ -1199,6 +1201,7 @@ def test_malformed_query_embedding_falls_back_and_reports_what_was_sent(notes, m
     sent: list = []
     real_embed = ollama.embed
     _fake_remote_ollama(monkeypatch, sent)
+    config.set_value("allow_remote_ollama", True)   # a remote Ollama is only used when allowed
     config.set_value("ollama_url", url)
     rag_index.build(extra_paths=[str(root)])                         # vectors stored (fake embed)
     monkeypatch.setattr(ollama, "embed", real_embed)                 # the real embed()/_vectors from here
@@ -1365,6 +1368,9 @@ ENDPOINT_VARIANTS = [
     ("http://localhost.:{p}", False), ("http://U:P@X@127.0.0.1:{p}", False), ("http://u:SECRETX@127.0.0.1:{p}", False),
     ("http://U:P@localhost.:{p}", False), ("http://127.000.000.001:{p}", False), ("http://0x7f.0.0.1:{p}", False),
     ("http://127.1:{p}", False), ("http://LOCALHOST:{p}", True), ("http://127.0.0.1:{p}", True), ("http://[::1]:{p}", True),
+    ("http://%6c%6fcalhost:{p}", False), ("http://127.0.0.%31:{p}", False), ("http://0.0.0.0:{p}", False),
+    ("http://[::]:{p}", False), ("http://[::ffff:0.0.0.0]:{p}", False), ("HTTP://127.0.0.1:{p}", True),
+    ("file:///etc/passwd", False), ("ftp://127.0.0.1:{p}", False),
 ]
 
 
@@ -1419,6 +1425,8 @@ OLLAMA_VARIANTS = [
     ("http://localhost.:{p}", False), ("http://U:P@X@127.0.0.1:{p}", False), ("http://u:SECRETY@127.0.0.1:{p}", False),
     ("http://u:SECRETY@localhost:{p}", False), ("http://127.000.000.001:{p}", False), ("http://0x7f.0.0.1:{p}", False),
     ("http://LOCALHOST:{p}", True), ("http://[::1]:{p}", True),
+    ("http://%6c%6fcalhost:{p}", False), ("http://127.0.0.%31:{p}", False), ("http://0.0.0.0:{p}", False),
+    ("http://[::]:{p}", False), ("HTTP://127.0.0.1:{p}", True), ("file:///etc/passwd", False),
 ]
 
 
@@ -1441,9 +1449,13 @@ def test_ollama_variants_are_refused_or_direct(notes, monkeypatch, servers, temp
         monkeypatch.setattr(ollama, "models", REAL_OLLAMA_MODELS)
         res = runner.invoke(cli.app, ["config", "set", "ollama_url", url])
         assert (res.exit_code == 0) is accepted, res.output
-        monkeypatch.setenv("OLLAMA_HOST", url)                  # the environment entry point too
+        if "0.0.0.0" not in url:  # OLLAMA_HOST=0.0.0.0[:port] means localhost (Ollama's own convention)
+            monkeypatch.setenv("OLLAMA_HOST", url)              # the environment entry point too
         out = services.rag_ask("what does LoRA freeze?", confined=True)
-        assert proxy.seen == []
+        cli_out = services.rag_ask("what does LoRA freeze?")    # the CLI path: same rule
+        human = runner.invoke(cli.app, ["rag", "ask", "what does LoRA freeze?"])
+        assert proxy.seen == [], (url, proxy.seen)
+        assert (cli_out["answer"] is not None) is accepted and human.exit_code == 0
         if accepted:
             assert out["answer"] and [s[1] for s in oll.seen][:1] == ["/api/tags"]
         else:
@@ -1605,3 +1617,83 @@ def test_rag_ask_uses_one_config_for_the_whole_request(notes, monkeypatch):
     monkeypatch.setattr(config, "load", lambda: calls.append("".join(traceback.format_stack(limit=4)[:-1])) or real())
     services.rag_ask("what does LoRA freeze?", llm=False)
     assert len(calls) == 1, "\n---\n".join(calls)
+
+
+
+@pytest.mark.parametrize("raw, want", [
+    ("HTTP://127.0.0.1:11434", "http://127.0.0.1:11434"), ("Https://h.example.org", "https://h.example.org:11434"),
+    ("127.0.0.1:9", "http://127.0.0.1:9"), ("0.0.0.0", "http://localhost:11434"),
+])
+def test_ollama_host_scheme_is_case_insensitive(raw, want):
+    assert config.normalise_ollama(raw) == want
+
+
+@pytest.mark.parametrize("raw", ["file:///etc/passwd", "ftp://127.0.0.1:1", "gopher://x", "javascript:alert(1)"])
+def test_ollama_host_other_schemes_are_refused(raw, monkeypatch, capsys):
+    monkeypatch.setenv("OLLAMA_HOST", raw)
+    assert config.load()["ollama_url"] == config.DEFAULTS["ollama_url"]
+    assert "ignoring OLLAMA_HOST" in capsys.readouterr().err
+
+
+def test_cli_rag_ask_keeps_text_local_without_allow_remote(notes, monkeypatch):
+    root, _ = notes
+    sent: list = []
+    _fake_remote_ollama(monkeypatch, sent)
+    config.set_value("ollama_url", "http://gpu.example:11434")
+    summary = rag_index.build(extra_paths=[str(root)])
+    assert sent == [] and summary["embeddings"] is None
+    res = services.rag_ask("what does LoRA freeze?")
+    assert sent == [] and res["local"] is True and "allow_remote_ollama" in res["note"]
+    with pytest.raises(rag_index.RagError, match="allow_remote_ollama"):
+        rag_index.build(extra_paths=[str(root)], embeddings=True)
+
+
+def test_doctor_skips_the_endpoint_probe_when_settings_are_refused(mock_http):
+    import httpx
+    seen = mock_http(lambda r: httpx.Response(200, json={}))
+    p = config.config_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text('{"endpoint": "https://research.example.org",')
+    p.chmod(0o600) if POSIX else None
+    from kinetixai import doctor
+    data = doctor.run()
+    kx = next(n for n in data["network"] if n["name"] == "KinetixAI")
+    assert kx["ok"] is False and "skipped" in kx["error"] and "nothing was sent" in kx["error"]
+    assert all("kinetixai.ai" not in str(r.url) and "research.example.org" not in str(r.url) for r in seen)
+
+
+def test_doctor_and_rag_index_report_an_ollama_redirect(notes, monkeypatch, servers):
+    from conftest import REAL_OLLAMA_MODELS
+    from kinetixai import doctor
+    from kinetixai.rag import ollama
+    root, _ = notes
+    _, elsewhere = servers
+    red = ThreadingHTTPServer(("127.0.0.1", 0), _Redirector)
+    red.seen, red.to = [], f"http://127.0.0.1:{elsewhere.server_address[1]}"
+    threading.Thread(target=red.serve_forever, daemon=True).start()
+    try:
+        monkeypatch.setattr(ollama, "models", REAL_OLLAMA_MODELS)
+        config.set_value("ollama_url", f"http://localhost:{red.server_address[1]}")
+        assert "redirect" in (doctor.run(offline=True)["ollama"]["note"] or "")
+        summary = rag_index.build(extra_paths=[str(root)])
+        assert any("redirect" in w for w in summary["warnings"])
+        with pytest.raises(rag_index.RagError, match="redirect"):
+            rag_index.build(extra_paths=[str(root)], embeddings=True)
+        assert elsewhere.seen == []
+    finally:
+        red.shutdown()
+        red.server_close()
+
+
+def test_rag_index_falls_back_to_keywords_when_embeddings_are_malformed(notes, monkeypatch):
+    import httpx
+    from kinetixai.rag import ollama
+    root, _ = notes
+    monkeypatch.setattr(ollama, "models", lambda u, client=None, why=None: ["nomic-embed-text:latest"])
+    bad = httpx.MockTransport(lambda r: httpx.Response(200, json={"embeddings": []}))
+    monkeypatch.setattr(ollama, "client", lambda u, timeout: httpx.Client(transport=bad))
+    summary = rag_index.build(extra_paths=[str(root)])
+    assert summary["embeddings"] is None and summary["chunks"] > 0
+    assert any("embeddings failed" in w and "keyword search only" in w for w in summary["warnings"])
+    with pytest.raises(rag_index.RagError, match="without --embeddings"):
+        rag_index.build(extra_paths=[str(root)], embeddings=True)

@@ -89,7 +89,9 @@ for j in ([], ["--json"]):
 # Black-box QA: ambiguous endpoints and Ollama URLs, through every entry point.
 AMBIGUOUS = [f"http://localhost.:{port}", f"http://U:AMBCANARY15@X@127.0.0.1:{port}",
              f"http://u:AMBCANARY15@127.0.0.1:{port}", f"http://U:AMBCANARY15@localhost.:{port}",
-             f"http://127.000.000.001:{port}", f"http://0x7f.0.0.1:{port}", f"http://127.1:{port}"]
+             f"http://127.000.000.001:{port}", f"http://0x7f.0.0.1:{port}", f"http://127.1:{port}",
+             f"http://%6c%6fcalhost:{port}", f"http://127.0.0.%31:{port}", f"http://0.0.0.0:{port}",
+             f"http://[::]:{port}", "file:///etc/passwd", f"ftp://127.0.0.1:{port}"]
 CANARIES.append("AMBCANARY15")
 for url in AMBIGUOUS:
     run(["config", "set", "endpoint", url, "--json"])
@@ -99,6 +101,11 @@ for url in AMBIGUOUS:
     env = dict(base, KINETIXAI_ENDPOINT=url, OLLAMA_HOST=url, KX_TOKEN=TOKEN)
     for a in (["whoami", "--json"], ["ask", "q", "--json"], ["rag", "ask", "LoRA", "--json"], ["doctor", "--json"]):
         run(a, env=env)
+# Without a token too: a question must never reach the proxy.
+for url in AMBIGUOUS:
+    run(["ask", "q", "--json"], env=dict(base, KINETIXAI_ENDPOINT=url))
+run(["config", "set", "endpoint", f"HTTP://127.0.0.1:{port}"])
+run(["ask", "q", "--json"], env=dict(base, KX_TOKEN=TOKEN))
 run(["config", "set", "endpoint", f"http://LOCALHOST:{port}"])
 for a in (["whoami", "--json"], ["ask", "q", "--json"]):
     run(a, env=dict(base, KX_TOKEN=TOKEN))

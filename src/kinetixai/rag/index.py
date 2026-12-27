@@ -260,12 +260,23 @@ def build(extra_paths: list[str] | None = None, embeddings: bool | None = None,
     embed_model = None
     reused = 0
     url = cfg["ollama_url"]
+    if embeddings is not False and chunks and not ollama_allowed(cfg):
+        msg = ("Ollama is set to a non-local address; kx does not send your documents' text off this machine "
+               "unless you run `kx config set allow_remote_ollama true`")
+        if embeddings:
+            raise RagError(msg + ".")
+        warnings.append(msg + " (using keyword search only)")
+        embeddings = False
     if embeddings is not False and chunks:
-        installed = ollama.models(url)
+        why: list = []
+        installed = ollama.models(url, why=why)
         want = cfg["embed_model"]
         if installed is None:
             if embeddings:
-                raise RagError(f"Ollama is not running at {config.redact_url(url)}. Start it, or index without --embeddings.")
+                raise RagError((why[0] + " " if why else f"Ollama is not running at {config.redact_url(url)}. ")
+                               + "Start it, or index without --embeddings.")
+            if why:
+                warnings.append(why[0] + " (using keyword search only)")
         elif not ollama.has_model(installed, want):
             msg = f"embedding model {want} not pulled; run: ollama pull {want}"
             if embeddings:
@@ -281,14 +292,22 @@ def build(extra_paths: list[str] | None = None, embeddings: bool | None = None,
             if reused:
                 warnings.append(f"reused {reused} cached embedding(s) from the previous index "
                                 "(start clean with --forget-all-paths)")
-            with ollama.client(url, httpx.Timeout(300.0, connect=5.0)) as cl:
-                for start in range(0, len(todo), EMBED_BATCH):
-                    batch = todo[start:start + EMBED_BATCH]
-                    vecs = ollama.embed(url, want, [c["text"] for c in batch], cl)
-                    for c, v in zip(batch, vecs):
-                        cache[_hash(c["text"])] = _pack(v)
-                    if progress:
-                        progress(min(start + EMBED_BATCH, len(todo)), len(todo))
+            try:
+                with ollama.client(url, httpx.Timeout(300.0, connect=5.0)) as cl:
+                    for start in range(0, len(todo), EMBED_BATCH):
+                        batch = todo[start:start + EMBED_BATCH]
+                        vecs = ollama.embed(url, want, [c["text"] for c in batch], cl)
+                        for c, v in zip(batch, vecs):
+                            cache[_hash(c["text"])] = _pack(v)
+                        if progress:
+                            progress(min(start + EMBED_BATCH, len(todo)), len(todo))
+            except net.SourceError as exc:
+                if embeddings:  # --embeddings was asked for explicitly
+                    raise RagError(f"{str(exc).replace(url, config.redact_url(url))} Index without --embeddings "
+                                   "to use keyword search only.")
+                warnings.append(f"embeddings failed ({str(exc).replace(url, config.redact_url(url))}); "
+                                "the index uses keyword search only")
+                embed_model, cache = None, {}
             for c in chunks:
                 c["v"] = cache.get(_hash(c["text"]))
 
@@ -334,10 +353,11 @@ def _redact(url: str) -> str:
     return url
 
 
-def ollama_allowed(cfg: dict, confined: bool) -> bool:
-    """Agent (confined) requests send question and passage text to Ollama only
-    when it is on this machine, unless the user set allow_remote_ollama."""
-    return not confined or ollama.is_local(cfg["ollama_url"]) or bool(cfg.get("allow_remote_ollama"))
+def ollama_allowed(cfg: dict, confined: bool = False) -> bool:
+    """Question, passage and document text go to Ollama only when it is on this
+    machine, unless the user set allow_remote_ollama. The same rule for agents
+    (MCP) and for the CLI (kx rag ask, kx rag index)."""
+    return ollama.is_local(cfg["ollama_url"]) or bool(cfg.get("allow_remote_ollama"))
 
 
 def retrieve(question: str, k: int = 5, idx: dict | None = None, use_embeddings: bool = True,

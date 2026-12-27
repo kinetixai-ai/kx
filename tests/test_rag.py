@@ -126,6 +126,12 @@ def test_remote_ollama_is_flagged_not_private(monkeypatch):
     FakeOllama(monkeypatch)
     config.set_value("ollama_url", "http://gpu-box.lan:11434")
     _seed()
+    # Without allow_remote_ollama nothing goes to the remote Ollama, from the CLI either.
+    summary = rag.build()
+    assert summary["embeddings"] is None and any("allow_remote_ollama" in w for w in summary["warnings"])
+    out = rag.ask("attention", k=1)
+    assert out["local"] is True and out["answer"] is None and "allow_remote_ollama" in out["note"]
+    config.set_value("allow_remote_ollama", True)
     rag.build()
     out = rag.ask("attention", k=1)
     assert out["local"] is False
