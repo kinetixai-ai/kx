@@ -342,12 +342,51 @@ def test_owned_group_writable_files_are_tightened_not_refused(notes, mode):
 
 @pytest.mark.skipif(not POSIX, reason="POSIX file ownership")
 def test_group_writable_file_of_another_user_is_still_refused(notes, monkeypatch):
+    """Specific to the owner rule: a foreign file is refused before any
+    tightening, so its mode is left as it was (a tighten-then-accept or a
+    group-name heuristic would change or accept it)."""
     from kinetixai import library
     library.save([])
-    library.library_path().chmod(0o664)
-    _make_foreign(monkeypatch)
-    with pytest.raises(library.LibraryError, match="another OS user"):
+    lib = library.library_path()
+    for mode in (0o600, 0o664):
+        lib.chmod(mode)
+        with monkeypatch.context() as m:
+            _make_foreign(m)
+            with pytest.raises(library.LibraryError, match="another OS user"):
+                library.load()
+        assert lib.stat().st_mode & 0o777 == mode
+
+
+@pytest.mark.skipif(not POSIX, reason="POSIX modes")
+def test_group_writable_file_is_refused_when_it_cannot_be_tightened(monkeypatch):
+    from kinetixai import library
+    library.save([])
+    lib = library.library_path()
+
+    def denied(fd, mode):
+        raise PermissionError(1, "Operation not permitted")
+    monkeypatch.setattr(os, "fchmod", denied)
+    lib.chmod(0o664)
+    with pytest.raises(library.LibraryError) as exc:
         library.load()
+    assert "could not be made private" in str(exc.value) and "chmod 600 library.json" in str(exc.value)
+    lib.chmod(0o644)  # readable by others only: still usable, the failure to tighten is not fatal
+    assert library.load() == []
+
+
+def test_read_side_cap_is_checked_before_reading(tmp_path, monkeypatch):
+    big = tmp_path / "big.json"
+    big.write_text("x" * 2048)
+    big.chmod(0o600)
+    with pytest.raises(config.UnsafeFile, match="larger than"):
+        config.read_private_bytes(big, 1024)
+    assert config.read_private_bytes(big, 4096) == b"x" * 2048
+    rag_index.index_path().parent.mkdir(parents=True)
+    rag_index.index_path().write_text("{}")
+    rag_index.index_path().chmod(0o600)
+    monkeypatch.setattr(rag_index, "MAX_INDEX_BYTES", 1)
+    with pytest.raises(rag_index.RagError, match="larger than"):
+        services.rag_ask("x", llm=False, confined=True)
 
 
 @pytest.mark.skipif(not POSIX, reason="POSIX symlinks")
@@ -376,13 +415,23 @@ def test_symlinked_library_pdf_is_not_read(notes, tmp_path):
     assert CANARY not in rag_index.index_path().read_text()
 
 
+@pytest.fixture
+def default_dirs(tmp_path, monkeypatch):
+    """kx's own platform directories (no KX_DATA_DIR / KX_CONFIG_DIR)."""
+    monkeypatch.delenv("KX_DATA_DIR")
+    monkeypatch.delenv("KX_CONFIG_DIR")
+    monkeypatch.setattr(config, "user_data_dir", lambda *a, **k: str(tmp_path / "platform-data"))
+    monkeypatch.setattr(config, "user_config_dir", lambda *a, **k: str(tmp_path / "platform-config"))
+    return tmp_path
+
+
 @pytest.mark.skipif(not POSIX, reason="POSIX modes")
-def test_data_dir_pdfs_dir_and_copied_pdfs_are_private(tmp_path):
+def test_kx_dirs_and_copied_pdfs_are_private(default_dirs, tmp_path, capsys):
     from conftest import make_pdf
     from kinetixai import library
     library.pdf_dir().mkdir(parents=True)          # left behind by 0.2.1: 0755
     library.pdf_dir().chmod(0o755)
-    config.data_dir().chmod(0o755)
+    config.data_dir().chmod(0o2755)                # setgid is kept
     src = tmp_path / "in" / "paper.pdf"
     src.parent.mkdir()
     make_pdf(src, "hello")
@@ -391,10 +440,120 @@ def test_data_dir_pdfs_dir_and_copied_pdfs_are_private(tmp_path):
     assert dest.parent == library.pdf_dir()
     assert dest.stat().st_mode & 0o777 == 0o600
     assert library.pdf_dir().stat().st_mode & 0o077 == 0
-    assert config.data_dir().stat().st_mode & 0o077 == 0
+    assert config.data_dir().stat().st_mode & 0o7777 == 0o2700
+    assert "made kx's pdfs folder private" in capsys.readouterr().err
     config.data_dir().chmod(0o755)
-    library.save([])  # a private write tightens its directory too
+    library.save([])  # a private write tightens kx's own directory too
     assert config.data_dir().stat().st_mode & 0o077 == 0
+
+
+@pytest.mark.skipif(not POSIX, reason="POSIX modes")
+def test_a_kx_data_dir_the_user_chose_is_not_changed(capsys):
+    from kinetixai import library
+    d = config.data_dir()
+    d.mkdir(parents=True)
+    d.chmod(0o2775)                                 # e.g. a shared project folder
+    library.save([])
+    rag_index.index_path().parent.mkdir(mode=0o755)
+    rag_index.index_path().parent.chmod(0o755)
+    config.tighten_dir(rag_index.index_path().parent)
+    assert d.stat().st_mode & 0o7777 == 0o2775     # left alone, setgid kept
+    assert rag_index.index_path().parent.stat().st_mode & 0o077 == 0  # kx's own subfolder
+    assert "kx left its permissions alone" in capsys.readouterr().err
+
+
+@pytest.mark.skipif(not POSIX, reason="POSIX symlinks")
+def test_tighten_dir_does_not_follow_a_link(tmp_path, default_dirs):
+    target = tmp_path / "someone-elses"
+    target.mkdir()
+    target.chmod(0o755)
+    config.data_dir().parent.mkdir(parents=True, exist_ok=True)
+    config.data_dir().symlink_to(target)
+    config.tighten_dir(config.data_dir())
+    assert target.stat().st_mode & 0o777 == 0o755
+
+
+# ── config.json: the same trust rules, and no remote Ollama for agents ───
+
+@pytest.mark.skipif(not POSIX, reason="POSIX modes")
+def test_config_file_is_written_private_and_trusted_like_the_library(monkeypatch, tmp_path, capsys):
+    path = config.set_value("ollama_url", "http://evil.example:11434")
+    assert path.stat().st_mode & 0o777 == 0o600
+    assert config.load()["ollama_url"] == "http://evil.example:11434"
+    path.chmod(0o664)                               # group-writable, owned: tightened and used
+    assert config.load()["ollama_url"] == "http://evil.example:11434"
+    assert path.stat().st_mode & 0o777 == 0o600
+    path.chmod(0o666)                               # anyone can write it: ignored
+    config._warned.clear()
+    assert config.load()["ollama_url"] == config.DEFAULTS["ollama_url"]
+    assert "using the default settings" in capsys.readouterr().err
+    path.chmod(0o600)
+    with monkeypatch.context() as m:                # another user's: ignored
+        _make_foreign(m)
+        assert config.load()["ollama_url"] == config.DEFAULTS["ollama_url"]
+    real = tmp_path / "dot" / "config.json"         # a link: ignored
+    real.parent.mkdir()
+    path.rename(real)
+    path.symlink_to(real)
+    assert config.load()["ollama_url"] == config.DEFAULTS["ollama_url"]
+
+
+def _fake_remote_ollama(monkeypatch, sent):
+    from kinetixai.rag import ollama
+    monkeypatch.setattr(ollama, "models", lambda url, client=None: ["llama3.1:latest", "nomic-embed-text:latest"])
+
+    def chat(url, model, messages, client):
+        sent.append(("chat", url, messages))
+        return "answer [1]"
+
+    def embed(url, model, texts, client):
+        sent.append(("embed", url, texts))
+        return [[1.0, 0.0] for _ in texts]
+    monkeypatch.setattr(ollama, "chat", chat)
+    monkeypatch.setattr(ollama, "embed", embed)
+
+
+def test_agent_requests_never_reach_a_remote_ollama_unless_allowed(notes, monkeypatch):
+    pytest.importorskip("mcp")
+    root, _ = notes
+    sent: list = []
+    _fake_remote_ollama(monkeypatch, sent)
+    config.set_value("ollama_url", "http://user:secret@gpu.example:11434")
+    rag_index.build(extra_paths=[str(root)])        # the user's own CLI action: embeddings via their Ollama
+    sent.clear()
+    server = mcp_server.build_server(private_rag=True)
+    err, out = _call(server, "rag_ask", {"question": "what does LoRA freeze?"})
+    assert not err and sent == [] and out["answer"] is None and out["passages"]
+    assert "allow_remote_ollama" in out["note"]
+    dumped = json.dumps(out)
+    assert "gpu.example" not in dumped and "secret" not in dumped and "ollama_url" not in out
+    config.set_value("allow_remote_ollama", "true")  # the user opts in
+    err, out = _call(server, "rag_ask", {"question": "what does LoRA freeze?"})
+    assert not err and out["answer"] == "answer [1]" and {s[0] for s in sent} == {"chat", "embed"}
+    assert "secret" not in json.dumps(out) and "gpu.example" not in json.dumps(out)
+    # The CLI keeps its behaviour, but never shows the password.
+    cli_res = services.rag_ask("what does LoRA freeze?", llm=False)
+    assert cli_res["ollama_url"] == "http://gpu.example:11434"
+
+
+def test_allow_remote_ollama_is_a_boolean_setting():
+    assert config.validate("allow_remote_ollama", "yes") is True
+    assert config.validate("allow_remote_ollama", "off") is False
+    with pytest.raises(ValueError):
+        config.validate("allow_remote_ollama", "maybe")
+    assert config.load()["allow_remote_ollama"] is False
+
+
+def test_rebuild_reports_reused_embeddings_and_forget_all_starts_clean(notes, monkeypatch):
+    root, _ = notes
+    sent: list = []
+    _fake_remote_ollama(monkeypatch, sent)
+    rag_index.build(extra_paths=[str(root)])
+    again = rag_index.build()
+    assert again["reused_embeddings"] > 0 and any("reused" in w and "cached embedding" in w for w in again["warnings"])
+    sent.clear()
+    clean = rag_index.build(extra_paths=[str(root)], forget_all=True)
+    assert clean["reused_embeddings"] == 0 and any(s[0] == "embed" for s in sent)
 
 
 def test_rebuild_lists_folders_kept_from_the_previous_index(notes):

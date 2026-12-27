@@ -82,7 +82,9 @@ retrieval, cached between runs); `kx rag ask` then answers with your Ollama
 model (`kx config set ollama_model qwen2.5`) and cites passages as `[n]`.
 Without Ollama you get the best passages with sources. With a local Ollama,
 nothing leaves the machine; if `ollama_url`/`OLLAMA_HOST` points elsewhere, kx
-says so on every answer.
+says so on every answer. For agents (`kx mcp --private-rag`) kx never sends
+your documents' text to a non-local Ollama unless you allow it with
+`kx config set allow_remote_ollama true`; the agent never sees the Ollama URL.
 
 ## MCP tools
 
@@ -112,7 +114,11 @@ Next release (0.2.2, unreleased; not in 0.2.1 on PyPI):
   the group or others can read or write are tightened to 0600. A symbolic-link
   `library.json` (stow, chezmoi) and drives that show every file as writable
   by everyone (CIFS/SMB, WSL drvfs) are refused with a message saying what to
-  do; keep `KX_DATA_DIR` on a local disk. `kx rag index` lists the folders it
+  do; keep `KX_DATA_DIR` on a local disk. kx tightens only its own folders
+  (the platform defaults and their `rag`/`pdfs` subfolders): a `KX_DATA_DIR`
+  or `KX_CONFIG_DIR` you chose is left as it is, with a one-line notice. kx
+  prints a notice whenever it tightens a file or folder. `kx rag index` lists the cached
+  embeddings it reuses (`--forget-all-paths` starts clean) and the folders it
   keeps from the previous index. Limits: 50,000 passages, 256 MiB index. **Windows:** there is no owner
   check; the boundary is your user profile's permissions, so do not point
   `KX_DATA_DIR` at a shared folder there.
@@ -151,7 +157,12 @@ kx config set endpoint https://kinetixai.ai
 kx config set ollama_model llama3.1
 kx config set embed_model nomic-embed-text
 kx config set token_store file       # skip the OS keyring
+kx config set allow_remote_ollama true   # let agent requests use a non-local Ollama (off by default)
 ```
+
+`config.json` follows the same trust rules as the library: written 0600, and
+ignored (defaults used, with a warning) if another OS user owns it, every user
+can write it, or it is a symbolic link.
 
 Environment: `KINETIXAI_ENDPOINT`, `KX_TOKEN` (CI), `OLLAMA_HOST`,
 `GITHUB_TOKEN` / `HF_TOKEN` (optional, higher rate limits, never stored),

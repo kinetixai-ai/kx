@@ -258,6 +258,7 @@ def build(extra_paths: list[str] | None = None, embeddings: bool | None = None,
 
     warnings = list(dict.fromkeys(warnings))
     embed_model = None
+    reused = 0
     url = cfg["ollama_url"]
     if embeddings is not False and chunks:
         installed = ollama.models(url)
@@ -272,8 +273,14 @@ def build(extra_paths: list[str] | None = None, embeddings: bool | None = None,
             warnings.append(msg + " (using keyword search only)")
         else:
             embed_model = want
-            cache = {c["h"]: c["v"] for c in old.get("chunks", []) if c.get("v") and old.get("embed_model") == want}
+            # forget_all starts clean: no folders and no cached vectors from the old index.
+            cache = {} if forget_all else {
+                c["h"]: c["v"] for c in old.get("chunks", []) if c.get("v") and old.get("embed_model") == want}
             todo = [c for c in chunks if _hash(c["text"]) not in cache]
+            reused = len(chunks) - len(todo)
+            if reused:
+                warnings.append(f"reused {reused} cached embedding(s) from the previous index "
+                                "(start clean with --forget-all-paths)")
             with httpx.Client(timeout=httpx.Timeout(300.0, connect=5.0)) as cl:
                 for start in range(0, len(todo), EMBED_BATCH):
                     batch = todo[start:start + EMBED_BATCH]
@@ -302,6 +309,7 @@ def build(extra_paths: list[str] | None = None, embeddings: bool | None = None,
     config.write_text_atomic(index_path(), text, private=True)
     return {
         "kept_paths": kept,
+        "reused_embeddings": reused,
         "documents": len(docs),
         "chunks": len(chunks),
         "embeddings": embed_model,
@@ -309,6 +317,26 @@ def build(extra_paths: list[str] | None = None, embeddings: bool | None = None,
         "index": str(index_path()),
         "warnings": warnings,
     }
+
+
+def _redact(url: str) -> str:
+    """The URL without user:password, for anything shown or returned."""
+    from urllib.parse import urlsplit, urlunsplit
+    try:
+        p = urlsplit(url)
+        if p.username or p.password:
+            host = p.hostname or ""
+            netloc = host + (f":{p.port}" if p.port else "")
+            return urlunsplit((p.scheme, netloc, p.path, p.query, p.fragment))
+    except ValueError:
+        return "(invalid URL)"
+    return url
+
+
+def ollama_allowed(cfg: dict, confined: bool) -> bool:
+    """Agent (confined) requests send question and passage text to Ollama only
+    when it is on this machine, unless the user set allow_remote_ollama."""
+    return not confined or ollama.is_local(cfg["ollama_url"]) or bool(cfg.get("allow_remote_ollama"))
 
 
 def retrieve(question: str, k: int = 5, idx: dict | None = None, use_embeddings: bool = True,
@@ -351,7 +379,7 @@ def retrieve(question: str, k: int = 5, idx: dict | None = None, use_embeddings:
             fused[i] = 1.0 / (60 + r)
 
     cfg = config.load()
-    if use_embeddings and idx.get("embed_model") and any(c.get("v") for c in chunks):
+    if use_embeddings and idx.get("embed_model") and any(c.get("v") for c in chunks) and ollama_allowed(cfg, confined):
         installed = ollama.models(cfg["ollama_url"])
         if installed is not None and ollama.has_model(installed, idx["embed_model"]):
             try:
@@ -387,16 +415,18 @@ def ask(question: str, k: int = 5, llm: bool = True, model: str | None = None, c
     cfg = config.load()
     url = cfg["ollama_url"]
     passages, mode = retrieve(question, k, confined=confined)
+    shown = "Ollama" if confined else f"Ollama at {_redact(url)}"
     result = {
         "question": question,
         "answer": None,
         "passages": passages,
         "retrieval": mode,
         "model": None,
-        "ollama_url": url,
         "local": True,
         "note": None,
     }
+    if not confined:  # the agent never gets the URL (it can hold user:password)
+        result["ollama_url"] = _redact(url)
 
     def done(r: dict) -> dict:
         # Only true when no text went to a non-local Ollama (query embedding or answer).
@@ -408,10 +438,15 @@ def ask(question: str, k: int = 5, llm: bool = True, model: str | None = None, c
         return done(result)
     if not llm:
         return done(result)
+    if not ollama_allowed(cfg, confined):
+        result["note"] = ("Ollama is set to a non-local address, so the agent gets passages only: kx does not "
+                          "send your documents' text off this machine for an agent unless you run "
+                          "`kx config set allow_remote_ollama true`.")
+        return done(result)
     installed = ollama.models(url)
     model = model or cfg["ollama_model"]
     if installed is None:
-        result["note"] = f"Ollama is not running at {url}, so here are the best passages. Start Ollama for written answers."
+        result["note"] = f"{shown} is not running, so here are the best passages. Start Ollama for written answers."
         return done(result)
     if not ollama.has_model(installed, model):
         result["note"] = f"Model {model} is not pulled. Run: ollama pull {model}. Showing passages instead."
@@ -428,5 +463,5 @@ def ask(question: str, k: int = 5, llm: bool = True, model: str | None = None, c
             result["answer"] = ollama.chat(url, model, messages, cl) or None
         result["model"] = model
     except net.SourceError as exc:
-        result["note"] = f"{exc} Showing passages instead."
+        result["note"] = f"{str(exc).replace(url, _redact(url))} Showing passages instead."
     return done(result)

@@ -30,8 +30,13 @@ DEFAULTS: dict = {
     "ollama_url": "http://localhost:11434",
     "ollama_model": "llama3.1",
     "embed_model": "nomic-embed-text",
+    # Agent (MCP --private-rag) requests send document text to Ollama only when
+    # it is on this machine, unless the user sets this to true.
+    "allow_remote_ollama": False,
 }
+MAX_CONFIG_BYTES = 1024 * 1024
 INT_KEYS = {"limit"}
+BOOL_KEYS = {"allow_remote_ollama"}
 URL_KEYS = {"endpoint", "ollama_url"}
 TOKEN_STORES = {"auto", "file"}
 KEYS = set(DEFAULTS) | {"token_store"}
@@ -66,6 +71,15 @@ def validate(key: str, value):
         if isinstance(value, bool) or not str(value).isdigit() or not 1 <= int(value) <= 100:
             raise ValueError(f"{key} must be a whole number from 1 to 100.")
         return int(value)
+    if key in BOOL_KEYS:
+        if isinstance(value, bool):
+            return value
+        v = str(value).strip().lower()
+        if v in ("true", "yes", "1", "on"):
+            return True
+        if v in ("false", "no", "0", "off"):
+            return False
+        raise ValueError(f"{key} must be true or false.")
     if not isinstance(value, str) or not value.strip():
         raise ValueError(f"{key} must be text.")
     value = value.strip()
@@ -95,10 +109,17 @@ def config_path() -> Path:
 def _stored() -> dict:
     path = config_path()
     try:
-        if not path.is_file():
-            return {}
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError, TypeError):
+        # Same rules as the library and index: a config another user owns or can
+        # change (it picks where kx sends text, e.g. ollama_url) is not used.
+        raw = read_private_bytes(path, MAX_CONFIG_BYTES)
+    except UnsafeFile as exc:
+        _warn(f"the settings file {exc}; using the default settings.")
+        return {}
+    if raw is None:
+        return {}
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (ValueError, TypeError):
         _warn(f"{path} is not valid JSON; using defaults.")
         return {}
     if not isinstance(data, dict):
@@ -148,8 +169,7 @@ def normalise_ollama(host: str) -> str:
 
 def save(cfg: dict) -> Path:
     path = config_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    write_text_atomic(path, json.dumps(cfg, indent=2) + "\n")
+    write_text_atomic(path, json.dumps(cfg, indent=2) + "\n", private=True)
     return path
 
 
@@ -212,6 +232,7 @@ def read_private_bytes(path: Path, limit: int, follow: bool = False) -> bytes | 
             if st.st_mode & 0o077:
                 try:
                     os.fchmod(fh.fileno(), 0o600)
+                    _warn(f"made {name} private (0600); it was readable or writable by other users.")
                 except OSError:
                     if st.st_mode & 0o020:
                         raise UnsafeFile(f"({name}) can be changed by the group and could not be made "
@@ -227,16 +248,47 @@ def read_private_bytes(path: Path, limit: int, follow: bool = False) -> bytes | 
     return data
 
 
+def _user_chosen(path: Path) -> bool:
+    """KX_DATA_DIR / KX_CONFIG_DIR themselves: folders the user picked (maybe a
+    shared project folder), so kx does not change their permissions."""
+    for env, fn in (("KX_DATA_DIR", data_dir), ("KX_CONFIG_DIR", config_dir)):
+        if os.environ.get(env):
+            try:
+                if Path(path).absolute() == fn().absolute():
+                    return True
+            except OSError:
+                pass
+    return False
+
+
 def tighten_dir(path: Path) -> None:
-    """POSIX: make a kx-owned private directory 0700 (0.2.1 left 0755)."""
-    if not hasattr(os, "getuid"):
+    """POSIX: make a kx-owned directory that kx manages 0700 (0.2.1 left 0755).
+
+    Through a handle (O_DIRECTORY | O_NOFOLLOW, then fstat and fchmod), so a
+    directory swapped for a link in between is not touched. The setgid bit is
+    kept. A KX_DATA_DIR / KX_CONFIG_DIR the user chose is never changed; kx
+    says once that others can read it instead."""
+    if not hasattr(os, "getuid") or not hasattr(os, "fchmod"):
+        return
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError:
         return
     try:
-        st = os.lstat(path)
-        if stat.S_ISDIR(st.st_mode) and st.st_uid == os.getuid() and st.st_mode & 0o077:
-            os.chmod(path, 0o700)
+        st = os.fstat(fd)
+        if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or not st.st_mode & 0o077:
+            return
+        if _user_chosen(Path(path)):
+            _warn(f"the folder you chose for kx ({Path(path).name}) can be read by other users; "
+                  "kx left its permissions alone (chmod 700 it if it should be private).")
+            return
+        os.fchmod(fd, 0o700 | (st.st_mode & stat.S_ISGID))
+        _warn(f"made kx's {Path(path).name} folder private (0700).")
     except OSError:
         pass
+    finally:
+        os.close(fd)
 
 
 def write_text_atomic(path: Path, text: str, private: bool = False) -> None:

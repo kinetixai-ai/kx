@@ -35,6 +35,8 @@ def isolated(tmp_path, monkeypatch):
                 "HF_TOKEN", "HUGGING_FACE_HUB_TOKEN", *PROXY_VARS):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setattr(net, "_sleep", lambda s: None)
+    from kinetixai import config
+    monkeypatch.setattr(config, "_warned", set())  # one-per-process warnings: per test here
     monkeypatch.setattr(ollama, "models", lambda url, client=None: None)
 
     def no_network(*a, **k):

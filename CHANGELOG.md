@@ -30,6 +30,19 @@
   some FAT/exFAT mounts). The message says why and what to do (replace the
   link with the file; keep `KX_DATA_DIR` on a local disk; or `chmod 600` a
   file you trust). Nothing is deleted.
+- `config.json` is read and written like the library: 0600, through one
+  handle without following links, and ignored with a warning (defaults used)
+  when another OS user owns it or every user can write it. New setting
+  `allow_remote_ollama` (default false): agent (`--private-rag`) requests send
+  question and passage text to Ollama only when it is on this machine unless
+  it is true; otherwise the agent gets passages only. The Ollama URL is never
+  returned to the agent, and user:password is removed from it in CLI output.
+- kx tightens only directories it manages (the platform data/config folders
+  and `rag`/`pdfs`), through a handle (no link following), keeping setgid; a
+  `KX_DATA_DIR`/`KX_CONFIG_DIR` the user chose is left alone with a notice.
+  Every tightening prints a one-line notice.
+- `kx rag index` reports reused cached embeddings (`reused_embeddings`);
+  `--forget-all-paths` also drops the cache.
 - `kx rag index` lists the folders it keeps from the previous index (also as
   `kept_paths` in `--json`), so folders from an index you did not build are
   never added silently. Library PDFs are read like indexed files: no symbolic
