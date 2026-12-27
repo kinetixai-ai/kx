@@ -1,0 +1,71 @@
+"""Black-box credential canary scan against an installed kx.
+
+Usage: python packaging/cred_scan.py kx   (or: python packaging/cred_scan.py python -m kinetixai)
+The kx command to test. Starts a fake KinetixAI API on loopback and a
+recording proxy, stores endpoints whose URLs carry canary credentials (in the
+password and in the user name), and runs every command (text and --json),
+including login --token-stdin, whoami with and without a token, logout.
+Fails if any canary appears in stdout or stderr, or the proxy sees a request.
+"""
+import json, os, subprocess, sys, tempfile, threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+kx = sys.argv[1:] or ["kx"]
+CANARIES = ["PWCANARY1", "USERTOKCANARY2", "PWCANARY3", "PWCANARY4", "PWCANARY5", "QSCANARY6", "QSCANARY7"]
+TOKEN = "kx_" + "c" * 40
+class Api(BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def _reply(self, code, body):
+        d = json.dumps(body).encode(); self.send_response(code); self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(d))); self.end_headers(); self.wfile.write(d)
+    def do_GET(self): self._reply(200, {"user": {"email": "r@example.org", "plan": "free"}})
+    def do_POST(self):
+        self.rfile.read(int(self.headers.get("Content-Length") or 0)); self._reply(200, {"answer": "ok", "citations": []})
+    def do_DELETE(self): self._reply(200, {"ok": True})
+class Px(Api):
+    def do_GET(self): self.server.seen.append(self.path); self._reply(502, {})
+    do_POST = do_DELETE = do_CONNECT = do_GET
+api = ThreadingHTTPServer(("127.0.0.1", 0), Api); px = ThreadingHTTPServer(("127.0.0.1", 0), Px); px.seen = []
+for s in (api, px): threading.Thread(target=s.serve_forever, daemon=True).start()
+port = api.server_address[1]
+tmp = tempfile.mkdtemp(prefix="kxcred-")
+import atexit, shutil
+atexit.register(shutil.rmtree, tmp, True)
+dead = f"http://127.0.0.1:{px.server_address[1]}"
+base = {k: v for k, v in os.environ.items() if "proxy" not in k.lower() and not k.startswith(("KX_", "KINETIXAI", "OLLAMA"))}
+base.update(KX_DATA_DIR=f"{tmp}/d", KX_CONFIG_DIR=f"{tmp}/c", KX_NO_KEYRING="1", HTTP_PROXY=dead, HTTPS_PROXY=dead,
+            http_proxy=dead, https_proxy=dead, ALL_PROXY=dead, all_proxy=dead)
+out = []
+def run(args, env=None, stdin=None):
+    r = subprocess.run([*kx, *args], env=env or base, input=stdin, capture_output=True, text=True, timeout=60)
+    out.append((args, r.stdout + r.stderr))
+    return r
+for endpoint in (f"http://alice:PWCANARY1@127.0.0.1:{port}", f"http://USERTOKCANARY2@127.0.0.1:{port}"):
+    run(["config", "set", "endpoint", endpoint]); run(["config", "set", "endpoint", endpoint, "--json"])
+    run(["config", "set", "ollama_url", "http://bob:PWCANARY3@gpu.example:11434"])
+    for j in ([], ["--json"]):
+        run(["whoami", *j])                                   # no token yet
+        run(["login", "--token-stdin", *j], stdin=TOKEN + "\n")
+        for a in (["whoami"], ["ask", "q"], ["config", "show"], ["config", "get", "endpoint"],
+                  ["config", "get", "ollama_url"], ["doctor"], ["doctor", "--offline"], ["version"],
+                  ["rag", "index", "--embeddings"], ["rag", "ask", "LoRA"], ["rag", "status"], ["mcp", "--info"],
+                  ["library", "list"]):
+            run([*a, *j])
+        run(["logout", *j])
+        run(["whoami", *j])                                   # after logout
+    for j in ([], ["--json"]):  # secrets in query strings are refused and never echoed
+        run(["config", "set", "endpoint", f"http://127.0.0.1:{port}/?token=QSCANARY6", *j])
+        run(["config", "set", "ollama_url", "http://localhost:11434/#QSCANARY6", *j])
+    env = dict(base, KINETIXAI_ENDPOINT="ftp://carol:PWCANARY4@x", OLLAMA_HOST="http://dave:PWCANARY5@bad host")
+    qenv = dict(base, KINETIXAI_ENDPOINT="https://h.example.org/?k=QSCANARY7")
+    for j in ([], ["--json"]):
+        run(["config", "show", *j], env=qenv); run(["doctor", "--offline", *j], env=qenv)
+    for j in ([], ["--json"]):
+        run(["config", "show", *j], env=env); run(["doctor", "--offline", *j], env=env)
+leaks = [(a, c) for a, t in out for c in CANARIES if c in t]
+proxied = [p for p in px.seen if str(port) in p]
+print(f"commands run: {len(out)}; canary leaks: {len(leaks)}; endpoint requests via proxy: {len(proxied)}")
+for a, c in leaks[:10]:
+    print("  LEAK", c, "in", a)
+masked = sum("***@" in t for _, t in out)
+print("outputs showing the masked form:", masked)
+sys.exit(1 if leaks or proxied or not masked else 0)
