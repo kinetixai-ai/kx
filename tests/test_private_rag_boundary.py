@@ -860,7 +860,7 @@ def test_non_json_answers_from_ollama_are_source_errors(notes, monkeypatch):
     root, _ = notes
     rag_index.build(extra_paths=[str(root)], embeddings=False)
     monkeypatch.setattr(ollama, "models", lambda url, client=None, why=None: ["llama3.1:latest"])
-    monkeypatch.setattr(ollama, "client", lambda url, timeout: httpx.Client(transport=html))
+    monkeypatch.setattr(ollama, "client", lambda url, timeout, deadline=None: httpx.Client(transport=html))
     res = services.rag_ask("what does LoRA freeze?", confined=True)
     assert res["answer"] is None and res["passages"] and "did not answer like Ollama" in res["note"]
 
@@ -1216,7 +1216,7 @@ def test_malformed_query_embedding_falls_back_and_reports_what_was_sent(notes, m
     def bad(request):
         seen.append(str(request.url))
         return httpx.Response(200, json={"embeddings": []})          # malformed: no vector
-    monkeypatch.setattr(ollama, "client", lambda u, timeout: httpx.Client(transport=httpx.MockTransport(bad)))
+    monkeypatch.setattr(ollama, "client", lambda u, timeout, deadline=None: httpx.Client(transport=httpx.MockTransport(bad)))
     res = services.rag_ask("what does LoRA freeze?", k=2, llm=False)
     assert res["passages"] and res["retrieval"] == "bm25" and seen          # it was sent
     assert res["local"] is local and res["sent_to_ollama"] == ["query embedding"]
@@ -1515,7 +1515,7 @@ def test_doctor_uses_the_one_host_decision(monkeypatch):
     from kinetixai import doctor, net, urls
     flags = []
 
-    def recorder(headers=None, timeout=None, direct=False):
+    def recorder(headers=None, timeout=None, direct=False, **caps):
         flags.append(direct)
         return httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(200, json={})))
     monkeypatch.setattr(net, "client", recorder)
@@ -1696,7 +1696,7 @@ def test_rag_index_falls_back_to_keywords_when_embeddings_are_malformed(notes, m
     root, _ = notes
     monkeypatch.setattr(ollama, "models", lambda u, client=None, why=None: ["nomic-embed-text:latest"])
     bad = httpx.MockTransport(lambda r: httpx.Response(200, json={"embeddings": []}))
-    monkeypatch.setattr(ollama, "client", lambda u, timeout: httpx.Client(transport=bad))
+    monkeypatch.setattr(ollama, "client", lambda u, timeout, deadline=None: httpx.Client(transport=bad))
     summary = rag_index.build(extra_paths=[str(root)])
     assert summary["embeddings"] is None and summary["chunks"] > 0
     assert any("embeddings failed" in w and "keyword search only" in w for w in summary["warnings"])
@@ -1749,7 +1749,7 @@ def test_huge_embedding_values_do_not_crash_indexing(notes, monkeypatch):
     monkeypatch.setattr(ollama, "models", lambda u, client=None, why=None: ["nomic-embed-text:latest"])
     body = '{"embeddings": [[1' + "0" * 400 + ']]}'
     huge = httpx.MockTransport(lambda r: httpx.Response(200, content=body.encode(), headers={"content-type": "application/json"}))
-    monkeypatch.setattr(ollama, "client", lambda u, timeout: httpx.Client(transport=huge))
+    monkeypatch.setattr(ollama, "client", lambda u, timeout, deadline=None: httpx.Client(transport=huge))
     summary = rag_index.build(extra_paths=[str(root)])
     assert summary["embeddings"] is None and rag_index.index_path().is_file()
     assert any("embeddings failed" in w for w in summary["warnings"])
@@ -2063,7 +2063,7 @@ def test_login_with_a_keyring_still_checks_the_token_file_first(mock_http, monke
     from kinetixai import auth
     seen = mock_http(lambda r: httpx.Response(200, json={"user": {"email": "r@example.org"}}))
     kr = _FakeKeyring()
-    monkeypatch.setattr(auth, "_keyring", lambda: kr)
+    monkeypatch.setattr(auth, "_keyring", lambda any_store=False: kr)
     _creds("world-writable")
     res = runner.invoke(cli.app, ["login", "--token-stdin"], input="kx_" + "t" * 40 + "\n")
     assert res.exit_code != 0 and "token file" in res.stderr
@@ -2125,10 +2125,10 @@ def test_a_stalled_ollama_answer_gives_up_with_a_stated_timeout(notes, monkeypat
         raise httpx.ReadTimeout("stalled", request=request)
     seen_timeouts = []
     real_client = ollama.client
-    monkeypatch.setattr(ollama, "client", lambda u, timeout: seen_timeouts.append(timeout) or
+    monkeypatch.setattr(ollama, "client", lambda u, timeout, deadline=None: seen_timeouts.append(timeout) or
                         httpx.Client(transport=httpx.MockTransport(stall)))
     res = services.rag_ask("what does LoRA freeze?")
-    assert res["answer"] is None and res["passages"] and "within 120 s" in res["note"]
+    assert res["answer"] is None and res["passages"] and "nothing for 120 s" in res["note"] and "300 s in total" in res["note"]
     assert seen_timeouts and seen_timeouts[-1].read == rag_index.ANSWER_TIMEOUT == 120.0
 
 
@@ -2142,3 +2142,183 @@ def test_world_writable_config_message_names_its_folder_not_the_data_folder(caps
     config.load()
     err = capsys.readouterr().err
     assert "chmod 600 config.json" in err and "data directory" not in err
+
+
+# ── retest of 84c5b84: linear mask, gzip, logout keyring, index vectors, caps ──
+
+@pytest.mark.parametrize("text, canary", [
+    ("https://AbC/dEfLCANARY1@h", "LCANARY1"), ("https://u:1234/LCANARY2@h", "LCANARY2"),
+    ("u:p/LCANARY3@https://h", "LCANARY3"), ("<b>u:LCANARY4@h</b>", "LCANARY4"),
+    ("x https://u:p@LCANARY5@h.example/y", "LCANARY5"), ("(https://u:LCANARY6@h)", "LCANARY6"),
+])
+def test_linear_mask_hides_these(text, canary):
+    assert canary not in config.mask(text)
+
+
+@pytest.mark.parametrize("text", ["https://medium.com/@user/post", "http://x.org:8080/a?e=a@b.org",
+                                  "http://localhost:8080/a@b", "https://[::1]:8/x@y", "mail a.b@example.org",
+                                  "@article{k, url={https://arxiv.org/abs/1}}"])
+def test_linear_mask_keeps_these(text):
+    assert config.mask(text) == text
+
+
+@pytest.mark.parametrize("text", ["a-" * 500_000 + "@", ("x" * 1_000_000) + "@h", "u:" + "p" * 1_000_000 + "@h",
+                                  ("https://h/" + "a@" * 500_000), " ".join(["u:p@h"] * 150_000)])
+def test_mask_is_linear_on_a_megabyte(text):
+    import time
+    t0 = time.perf_counter()
+    config.mask(text)
+    assert time.perf_counter() - t0 < 0.5
+
+
+def test_describe_strips_terminal_escapes_and_control_characters():
+    out = config.describe("http://u:SECRETD@h\x1b[31mRED\x1b]0;title\x07\x00x")
+    assert "\x1b" not in out and "\x07" not in out and "\x00" not in out and "SECRETD" not in out
+
+
+def test_gzip_answers_survive_the_caps():
+    import gzip
+    import httpx
+    from kinetixai import net
+    from kinetixai.rag import ollama
+    body = gzip.compress(json.dumps({"message": {"content": "gzipped answer"}}).encode())
+    t = httpx.MockTransport(lambda r: httpx.Response(200, content=body, headers={"Content-Encoding": "gzip"}))
+    with httpx.Client(transport=t) as c:                         # send_capped path
+        assert ollama.chat("http://localhost:1", "m", [], c) == "gzipped answer"
+    with net.cap(httpx.Client(transport=t), 10 * 1024 * 1024) as c:   # transport cap path
+        assert c.get("http://localhost:1/").json()["message"]["content"] == "gzipped answer"
+
+
+def test_capped_transport_stops_large_and_slow_answers():
+    import httpx
+    from kinetixai import net
+
+    def big():
+        for _ in range(10_000):
+            yield b"a" * 1024
+    t = httpx.MockTransport(lambda r: httpx.Response(200, content=big()))
+    with net.cap(httpx.Client(transport=t), 64 * 1024) as c, pytest.raises(net.ResponseTooLarge):
+        c.get("http://x.example/")
+    with net.cap(httpx.Client(transport=t), 64 * 1024) as c, pytest.raises(net.SourceError, match="larger than"):
+        net.request(c, "GET", "http://x.example/", source="Test")
+
+    import time
+
+    def slow():
+        for _ in range(100):
+            time.sleep(0.02)
+            yield b"a"
+    t2 = httpx.MockTransport(lambda r: httpx.Response(200, content=slow()))
+    with net.cap(httpx.Client(transport=t2), 1024 * 1024, deadline=0.1) as c, pytest.raises(net.SourceError, match="timed out"):
+        net.request(c, "GET", "http://x.example/", source="Test", retries=0)
+
+
+def test_api_answers_are_capped(mock_http, monkeypatch):
+    import httpx
+    from kinetixai import cli as cli_mod
+    monkeypatch.setattr(cli_mod, "API_MAX_BYTES", 1000)
+    mock_http(lambda r: httpx.Response(200, json={"answer": "x" * 5000}))
+    res = runner.invoke(cli.app, ["ask", "q"])
+    assert res.exit_code != 0 and "stopped reading" in res.stderr
+
+
+@pytest.mark.skipif(not POSIX, reason="POSIX modes")
+def test_logout_uses_the_keyring_even_when_settings_are_refused(mock_http, monkeypatch):
+    import httpx
+    from kinetixai import auth
+    seen = mock_http(lambda r: httpx.Response(200, json={"ok": True}))
+    kr = _FakeKeyring()
+    monkeypatch.delenv("KX_NO_KEYRING", raising=False)
+    monkeypatch.setattr(auth, "_keyring", lambda any_store=False: kr if any_store else None)
+    kr.set_password(auth.SERVICE, "https://research.example.org", "kx_" + "u" * 40)
+    p = config.config_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text('{"endpoint": "https://research.example.org",')    # refused
+    p.chmod(0o600)
+    res = runner.invoke(cli.app, ["logout", "--endpoint", "https://research.example.org"])
+    assert res.exit_code == 0, res.output
+    assert seen and seen[0].method == "DELETE" and kr.store == {}
+
+
+@pytest.mark.skipif(not POSIX, reason="POSIX modes")
+def test_logout_reports_accurately_when_the_token_file_is_refused_after_revoking(mock_http, monkeypatch):
+    import httpx
+    from kinetixai import auth
+    seen = mock_http(lambda r: httpx.Response(200, json={"ok": True}))
+    kr = _FakeKeyring()
+    monkeypatch.setattr(auth, "_keyring", lambda any_store=False: kr)
+    kr.set_password(auth.SERVICE, "https://kinetixai.ai", "kx_" + "v" * 40)
+    _creds("world-writable")
+    res = runner.invoke(cli.app, ["logout", "--json"])
+    assert res.exit_code == 1 and seen and kr.store == {}
+    out = json.loads(res.stdout)
+    assert out["ok"] is False and out["revoked"] is True and "revoked on the server" in out["error"]
+    assert "removed from the keyring" in out["error"] and "nothing was sent" not in out["error"]
+
+
+def _index_with(chunks, docs=None):
+    p = rag_index.index_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps({"docs": docs or [{"key": "k", "title": "t"}], "chunks": chunks, "paths": [],
+                             "embed_model": "m"}))
+    p.chmod(0o600) if POSIX else None
+
+
+@pytest.mark.parametrize("chunk", [
+    {"doc": 0, "text": "x", "v": "AAAAAA=="},                              # v without h
+    {"doc": 0, "text": "x", "v": "AAAAAA==", "h": 5},                      # h not text
+    {"doc": 0, "text": "x", "v": "!!notb64", "h": "a"},                    # not base64
+    {"doc": 0, "text": "x", "v": "QUJD", "h": "a"},                        # 3 bytes: not whole floats
+])
+def test_index_vectors_and_hashes_are_validated(chunk):
+    _index_with([chunk])
+    with pytest.raises(rag_index.RagError, match="damaged"):
+        services.rag_ask("x", llm=False)
+    summary = rag_index.build(embeddings=False)
+    assert any("damaged" in w for w in summary["warnings"])
+
+
+def test_mixed_dimensions_in_an_index_are_damaged():
+    import base64
+    from array import array
+    v2 = base64.b64encode(array("f", [1.0, 0.0]).tobytes()).decode()
+    v3 = base64.b64encode(array("f", [1.0, 0.0, 0.0]).tobytes()).decode()
+    _index_with([{"doc": 0, "text": "x", "v": v2, "h": "a"}, {"doc": 0, "text": "y", "v": v3, "h": "b"}])
+    with pytest.raises(rag_index.RagError, match="different dimensions"):
+        services.rag_ask("x", llm=False)
+
+
+def test_reused_vectors_of_another_dimension_fall_back_to_keywords(notes, monkeypatch):
+    from kinetixai.rag import ollama
+    root, _ = notes
+    sent: list = []
+    _fake_remote_ollama(monkeypatch, sent)                            # 2-dimensional vectors
+    rag_index.build(extra_paths=[str(root)])
+    (root / "new.md").write_text("another note about adapters and attention")
+    monkeypatch.setattr(ollama, "embed", lambda url, model, texts, client: [[1.0, 0.0, 0.0] for _ in texts])
+    summary = rag_index.build()
+    assert summary["embeddings"] is None and any("different dimensions" in w for w in summary["warnings"])
+
+
+def test_query_vector_of_another_dimension_falls_back_with_a_note(notes, monkeypatch):
+    from kinetixai.rag import ollama
+    root, _ = notes
+    sent: list = []
+    _fake_remote_ollama(monkeypatch, sent)
+    rag_index.build(extra_paths=[str(root)])
+    monkeypatch.setattr(ollama, "embed", lambda url, model, texts, client: [[1.0, 0.0, 0.0] for _ in texts])
+    res = services.rag_ask("what does LoRA freeze?", llm=False)
+    assert res["retrieval"] == "bm25" and "dimension" in res["note"]
+
+
+@pytest.mark.skipif(not POSIX, reason="POSIX symlinks")
+def test_library_export_never_writes_through_a_planted_tmp_link(tmp_path):
+    from kinetixai import library
+    library.save([{"key": "local:a", "title": "A", "tags": []}])
+    out = tmp_path / "export.json"
+    victim = tmp_path / "victim.txt"
+    victim.write_text("untouched")
+    (tmp_path / "export.json.tmp").symlink_to(victim)
+    res = runner.invoke(cli.app, ["library", "export", "--out", str(out), "--format", "json"])
+    assert res.exit_code == 0, res.output
+    assert victim.read_text() == "untouched" and "local:a" in out.read_text()

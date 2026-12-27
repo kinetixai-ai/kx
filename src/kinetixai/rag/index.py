@@ -22,7 +22,8 @@ VERSION = 1
 EMBED_BATCH = 32
 MAX_INDEX_BYTES = 256 * 1024 * 1024    # refuse to load (or write) a larger index.json
 MAX_FILE_BYTES = 64 * 1024 * 1024      # skip larger files when indexing
-ANSWER_TIMEOUT = 120.0                 # seconds to wait for Ollama's written answer
+ANSWER_TIMEOUT = 120.0                 # seconds Ollama may go silent while answering
+ANSWER_DEADLINE = 300.0                # seconds in total for one written answer
 MAX_CHUNKS = 50_000                    # stop adding passages beyond this (keeps the index under the cap)
 SYSTEM = (
     "You answer questions about research papers using only the numbered passages provided. "
@@ -112,12 +113,29 @@ def _shape_problem(data) -> str | None:
     for c in chunks:
         if not (isinstance(c, dict) and isinstance(c.get("text"), str) and isinstance(c.get("doc"), int)
                 and not isinstance(c.get("doc"), bool) and 0 <= c["doc"] < len(docs)
-                and (c.get("v") is None or isinstance(c.get("v"), str))
+                and (c.get("v") is None or (isinstance(c.get("v"), str) and isinstance(c.get("h"), str)))
+                and (c.get("h") is None or isinstance(c.get("h"), str))
                 and (c.get("page") is None or (isinstance(c.get("page"), int) and not isinstance(c.get("page"), bool)))):
             return "a passage entry is malformed"
     if data.get("embed_model") is not None and not isinstance(data.get("embed_model"), str):
         return "embed_model is not text"
+    dims = set()
+    for c in chunks:
+        if c.get("v"):
+            try:
+                raw = base64.b64decode(c["v"], validate=True)
+            except ValueError:
+                return "a stored embedding is not base64"
+            if not raw or len(raw) % 4:
+                return "a stored embedding has the wrong size"
+            dims.add(len(raw) // 4)
+    if len(dims) > 1:
+        return "stored embeddings have different dimensions"
     return None
+
+
+def _dim(v: str) -> int:
+    return len(base64.b64decode(v)) // 4
 
 
 def load_index(strict: bool = False) -> dict | None:
@@ -337,10 +355,16 @@ def build(extra_paths: list[str] | None = None, embeddings: bool | None = None,
                     for start in range(0, len(todo), EMBED_BATCH):
                         batch = todo[start:start + EMBED_BATCH]
                         vecs = ollama.embed(url, want, [c["text"] for c in batch], cl)
+                        if len(vecs) != len(batch):
+                            raise net.SourceError("Ollama", "returned a different number of embeddings than asked.")
                         for c, v in zip(batch, vecs):
                             cache[_hash(c["text"])] = _pack(v)
                         if progress:
                             progress(min(start + EMBED_BATCH, len(todo)), len(todo))
+                if len({_dim(v) for v in cache.values()}) > 1:
+                    # cached vectors from the old index do not match the new ones (another model or version)
+                    raise net.SourceError("Ollama", "the embeddings have different dimensions from the cached ones; "
+                                                    "rebuild with --forget-all-paths")
             except net.SourceError as exc:
                 if embeddings:  # --embeddings was asked for explicitly
                     raise RagError(f"{str(exc).replace(url, config.redact_url(url))} Index without --embeddings "
@@ -446,6 +470,9 @@ def retrieve(question: str, k: int = 5, idx: dict | None = None, use_embeddings:
                 for i, c in enumerate(chunks):
                     if c.get("v"):
                         v = _unpack(c["v"])
+                        if len(v) != len(q):  # zip() would silently truncate
+                            raise net.SourceError("Ollama", "the query embedding does not match the index's "
+                                                            "dimension; rebuild the index")
                         sims.append((sum(a * b for a, b in zip(q, v)), i))
                 sims.sort(reverse=True)
                 for r, (_, i) in enumerate(sims[:50]):
@@ -528,13 +555,13 @@ def ask(question: str, k: int = 5, llm: bool = True, model: str | None = None, c
     ]
     sent.append("question and passages")
     try:
-        with ollama.client(url, httpx.Timeout(ANSWER_TIMEOUT, connect=5.0)) as cl:
+        with ollama.client(url, httpx.Timeout(ANSWER_TIMEOUT, connect=5.0), deadline=ANSWER_DEADLINE) as cl:
             result["answer"] = ollama.chat(url, model, messages, cl) or None
         result["model"] = model
     except net.SourceError as exc:
         if "timed out" in str(exc):
-            result["note"] = (f"Ollama did not answer within {int(ANSWER_TIMEOUT)} s, so here are the best "
-                              "passages.")
+            result["note"] = (f"Ollama did not finish its answer in time (nothing for {int(ANSWER_TIMEOUT)} s, "
+                              f"or more than {int(ANSWER_DEADLINE)} s in total), so here are the best passages.")
         else:
             result["note"] = f"{str(exc).replace(url, config.redact_url(url))} Showing passages instead."
     return done(result)

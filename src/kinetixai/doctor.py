@@ -20,6 +20,8 @@ EXTRAS = {
     "keyring": ("keyring", "store your token in the OS keychain"),
 }
 
+PROBE_MAX_BYTES = 1024 * 1024
+PROBE_DEADLINE = 20.0
 PROBES = [
     ("KinetixAI", None),
     ("arXiv", "https://export.arxiv.org/api/query?id_list=1706.03762&max_results=1"),
@@ -108,7 +110,8 @@ def run(offline: bool = False) -> dict:
     if not offline:
         from .urls import is_loopback
         t = httpx.Timeout(6.0, connect=4.0)
-        with net.client(timeout=t) as c, net.client(timeout=t, direct=is_loopback(endpoint)) as ep_client:
+        caps = {"max_bytes": PROBE_MAX_BYTES, "deadline": PROBE_DEADLINE}  # a probe needs only the status
+        with net.client(timeout=t, **caps) as c, net.client(timeout=t, direct=is_loopback(endpoint), **caps) as ep_client:
             refused = config.endpoint_refusal() or (config.refusal() and not os.environ.get("KINETIXAI_ENDPOINT"))
             for name, probe in PROBES:
                 if not probe and refused:

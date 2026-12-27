@@ -64,12 +64,14 @@ def mock_http(monkeypatch):
             seen.append(request)
             return handler(request)
 
-        def factory(headers=None, timeout=None, direct=False):
+        def factory(headers=None, timeout=None, direct=False, max_bytes=net.MAX_BYTES, deadline=None):
             seen_direct.append(direct)
             h = {"User-Agent": net.UA}
             h.update(headers or {})
             # same redirect policy as net.client(): a real client follows redirects unless direct
-            return httpx.Client(transport=httpx.MockTransport(wrapped), headers=h, follow_redirects=not direct)
+            # the same caps as net.client(), so tests exercise them
+            return net.cap(httpx.Client(transport=httpx.MockTransport(wrapped), headers=h,
+                                        follow_redirects=not direct), max_bytes, deadline)
         monkeypatch.setattr(net, "client", factory)
         install.direct = seen_direct  # direct= flag of each client kx asked for
         return seen

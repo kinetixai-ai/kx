@@ -5,6 +5,8 @@ from urllib.parse import urlparse
 
 import httpx
 
+from . import net
+
 
 class ApiError(Exception):
     def __init__(self, message: str, status: int | None = None):
@@ -54,6 +56,8 @@ class KinetixApi:
             r = self.client.request(method, f"{self.endpoint}{path}", headers=self._headers(),
                                     follow_redirects=False, **kwargs)
             self.last_status = r.status_code
+        except net.ResponseTooLarge as exc:
+            raise ApiError(f"{self.shown} sent an answer {exc}; kx stopped reading it.")
         except httpx.TimeoutException:
             raise ApiError(f"{self.shown} timed out. Try again in a moment.")
         except (httpx.InvalidURL, httpx.UnsupportedProtocol, ValueError):

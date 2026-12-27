@@ -47,9 +47,14 @@ def _client(endpoint: str | None = None) -> httpx.Client:
     """For a loopback KinetixAI endpoint (development), never use a proxy:
     the request carries the bearer token."""
     from .urls import is_loopback
+    caps = {"max_bytes": API_MAX_BYTES, "deadline": API_DEADLINE} if endpoint else {}
     if endpoint and is_loopback(endpoint):
-        return net.client(direct=True)
-    return net.client()
+        return net.client(direct=True, **caps)
+    return net.client(**caps)
+
+
+API_MAX_BYTES = 16 * 1024 * 1024  # a KinetixAI API answer
+API_DEADLINE = 300.0              # seconds in total for one API call
 
 
 def handled(fn):
@@ -352,7 +357,7 @@ def logout(
 ) -> None:
     """Revoke this machine's token and forget it."""
     ep = _endpoint(endpoint)
-    token = auth.load(ep)
+    token = auth.load(ep, any_store=True)  # the keyring too, whatever the settings say
     revoked = False
     failure = None
     if token and not local:
@@ -365,7 +370,21 @@ def logout(
                 failure = str(exc)
     # The local copy is always removed (the user asked to log out); a failed revoke
     # is still an error, because the token may remain valid on the server.
-    removed = auth.delete(ep)
+    try:
+        removed = auth.delete(ep, any_store=True)
+    except auth.CredentialsRefused as exc:
+        # Report exactly what happened: the revoke may have been sent already.
+        state = ("the token was revoked on the server" if revoked else
+                 "the token was not revoked on the server (it may still be valid)" if token and not local else
+                 "nothing was sent to the server")
+        kr = "removed from the keyring" if getattr(exc, "keyring_removed", False) else "not in the keyring"
+        msg = f"{state}; it was {kr}; but {str(exc).split('. kx will')[0]}. Fix or remove that file."
+        if json_out:
+            output.emit_json({"ok": False, "error": msg, "endpoint": config.redact_url(ep), "revoked": revoked,
+                              "removed": getattr(exc, "keyring_removed", False)})
+        else:
+            output.err.print(f"error: {msg}", soft_wrap=True, markup=False)
+        raise typer.Exit(code=1)
     if os.environ.get("KX_TOKEN"):
         output.warn("KX_TOKEN is set in your environment; unset it too.")
     if failure:

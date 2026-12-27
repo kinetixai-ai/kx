@@ -18,12 +18,12 @@ def is_local(url: str) -> bool:
     return is_loopback(url)
 
 
-def client(url: str, timeout: httpx.Timeout) -> httpx.Client:
+def client(url: str, timeout: httpx.Timeout, deadline: float | None = None) -> httpx.Client:
     """An HTTP client for this Ollama URL. For a local Ollama the environment's
     proxy settings (HTTP_PROXY, ALL_PROXY, ...) are ignored, so text meant
     for this machine never goes through a proxy; a remote Ollama (the user's
     choice) keeps the user's proxy behaviour."""
-    return httpx.Client(timeout=timeout, trust_env=not is_local(url))
+    return net.cap(httpx.Client(timeout=timeout, trust_env=not is_local(url)), MAX_RESPONSE_BYTES, deadline)
 
 
 REDIRECTED = "Ollama answered with a redirect; kx does not follow redirects for Ollama, so nothing was sent on."

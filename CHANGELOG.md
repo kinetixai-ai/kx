@@ -117,13 +117,33 @@
   crashes `rag index`); Ollama answers are read as a stream and cut off past
   64 MiB (4 MiB for the model list); an index with invalid JSON or a
   malformed structure is reported as damaged ("rebuild it"), never as empty
-  or a crash. Masking: in a URL with a scheme, the text before the first '/'
-  is the authority; if it has an '@' or a non-port ':', everything up to the
-  last '@' is hidden, so passwords with '/', '?', '#' or '@' are hidden
-  whole, while paths like https://medium.com/@user stay as they are. A value
-  with an '@' before its scheme ('u:pw@https://h') is masked from the start.
-- `kx rag ask` waits at most 120 s for Ollama's written answer and then
-  shows the passages, saying so (it waited up to 10 minutes before).
+  or a crash. Stored embeddings must have a hash, valid base64 and one
+  dimension; cached and query vectors of another dimension fall back to
+  keyword search with a note.
+- Masking (a backstop for free text and `--json`; kx's own URL output goes
+  through `redact_url`): text is split into tokens on whitespace, quotes, '<',
+  '>', '|' and '`', and scanned in linear time. In a token with a scheme,
+  everything after '://' up to the LAST '@' is hidden, unless that '@' comes
+  after a '/' which follows a real host (a dotted name, an IP or localhost,
+  with an optional numeric port): https://medium.com/@user and
+  http://x.org:8080/a?e=a@b.org stay as they are. User info before a scheme
+  ('u:pw@https://h') and bare 'u:pw@host' are hidden too; e-mail addresses
+  and BibTeX '@entries' are not. Limits: a password containing whitespace or
+  one of those separators is split; an '@' in the query of a URL with no path
+  ('https://h?e=a@b') is hidden (over-masking).
+- Every response kx reads is capped (a transport wrapper on every client,
+  proxy routes included): 128 MiB in general, 16 MiB for KinetixAI API
+  answers, 1 MiB for doctor probes, 64 MiB for Ollama. API calls also have a
+  300 s total deadline; doctor probes 20 s.
+- `kx rag ask` gives up on Ollama's written answer after 120 s without data
+  or 300 s in total, then shows the passages and says so (before, a single
+  read could wait 10 minutes).
+- `kx logout` looks in the keyring for the endpoint even when the settings
+  say token_store=file or were refused, so a token is never left behind; if
+  the token file is refused after a revoke, it reports exactly what happened
+  (revoked on the server, removed from the keyring, file refused). Note:
+  `whoami` and `ask` still use a token from the keyring when the token file
+  is refused; only the refused file itself is not used.
 - A config folder that other OS users can change is flagged with a warning,
   but a `config.json` inside it that passes the file checks (this user's,
   0600, not a link) is still used; this is deliberate (founder decision).
@@ -137,8 +157,10 @@
   checks. `kx doctor` shows why a token file was refused. `kx mcp --write`
   keeps the client config's own mode, writes `.bak` 0600 and refuses client
   configs over 4 MiB.
-- A rejected URL setting or environment value is never echoed: messages say
-  "the value given" with a masked form (`***@host`, `?***`). Masking covers
+- A rejected URL setting or environment value is not echoed raw: messages say
+  "the value given" with a masked form that keeps the scheme, host and path
+  (`https://***@host/path?***`), with control characters and terminal escape
+  sequences removed. Masking covers
   scheme-less values (`u:pw@host`) and passwords containing `@` (hidden up to
   the last `@` before the host). The `--json` backstop only changes URL-shaped
   tokens with user info; BibTeX, abstracts and e-mail addresses are unchanged.

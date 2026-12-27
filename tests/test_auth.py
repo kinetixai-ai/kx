@@ -79,7 +79,7 @@ def test_keyring_used_when_available(monkeypatch):
 
     fake = FakeKeyring()
     monkeypatch.delenv("KX_NO_KEYRING")
-    monkeypatch.setattr(auth, "_keyring", lambda: fake)
+    monkeypatch.setattr(auth, "_keyring", lambda any_store=False: fake)
     assert auth.save("https://kinetixai.ai", TOKEN) == "keyring"
     assert store[("kinetixai", "https://kinetixai.ai")] == TOKEN
     assert not auth.creds_path().exists()

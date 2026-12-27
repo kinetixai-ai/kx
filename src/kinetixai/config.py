@@ -62,42 +62,94 @@ def refusal() -> str | None:
     return _refusal[-1] if _refusal else None
 
 
-# A URL with a scheme, up to whitespace, a quote or an angle bracket.
-_SCHEME_URL = re.compile(r"(?P<pre>\b[a-zA-Z][a-zA-Z0-9+.\-]*://)(?P<rest>[^\s'\"<>]+)")
-# ... or without one ("u:pw@host"): needs a ':' before the '@', so plain e-mail addresses are left alone
-_USERINFO_BARE = re.compile(r"(?<![^\s'\"(<\[{=,])[^\s/?#'\"<>@:]+:[^\s/'\"<>]+@(?=[A-Za-z0-9\[])")
-_PORT_ONLY = re.compile(r"^[^:@]*:\d*$")
+# ── Masking (a backstop: kx's own URL output goes through redact_url) ────
+# Linear time: the text is split into tokens on whitespace, quotes, '<', '>', '|'
+# and '`'; each token is scanned with find/rfind only (no backtracking regex).
+_TOKEN_SPLIT = re.compile(r"([\s'\"<>|`]+)")
+_SCHEME_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+.-")
+_HOST_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-")
+MAX_MASK_TOKEN = 64 * 1024
 
 
-def _mask_scheme_url(m) -> str:
-    """Hide user info in one scheme URL. The rule (documented in SECURITY.md):
-    the text before the first '/' after '://' is treated as the authority; if it
-    contains '@', or contains a ':' that is not just a port, the URL has user
-    info and everything up to the LAST '@' in the URL is hidden (so a password
-    with '/', '?', '#' or '@' is hidden whole). Otherwise an '@' later on is
-    part of the path or query (https://medium.com/@user) and is left alone."""
-    pre, rest = m.group("pre"), m.group("rest")
-    if "@" not in rest:
-        return m.group(0)
-    head = rest.split("/", 1)[0]  # '?' and '#' can be inside a password, so only '/' ends it here
-    if "@" in head or (":" in head and not _PORT_ONLY.match(head)):
-        return pre + "***@" + rest.rsplit("@", 1)[1]
-    return m.group(0)
+def _real_host(h: str) -> bool:
+    """A host that cannot hold a password: a dotted name, an IP (v4 or [v6]) or
+    localhost, with an optional numeric port."""
+    if h.startswith("["):
+        return h.endswith("]") or "]:" in h and h.rsplit(":", 1)[1].isdigit()
+    if h.count(":") == 1:
+        h, port = h.split(":")
+        if not port.isdigit():
+            return False
+    elif ":" in h:
+        return False
+    if h == "localhost":
+        return True
+    return ("." in h and not h.startswith(".") and not h.endswith(".") and set(h) <= _HOST_CHARS)
+
+
+def _mask_token(tok: str) -> str:
+    """The rule (see SECURITY.md):
+    - URL with a scheme (scheme://...): mask from after '://' to the LAST '@' in
+      the token, unless that '@' comes after a '/' which follows a real host
+      (https://medium.com/@user, http://host:8080/a?e=a@b.org stay as they are).
+    - user info before a scheme (u:pw@https://h): mask from the start of the
+      token to the last '@' before the scheme.
+    - bare user info (u:pw@host): mask up to the last '@' when a ':' comes before
+      it; plain e-mail addresses (a@b.org) and BibTeX '@entries' stay.
+    Limits: a password that contains whitespace, a quote, '<', '>', '|' or '`'
+    splits the token; an '@' in a query string of a URL without a path before it
+    (https://h?e=a@b) is masked too (over-masking, never under-masking)."""
+    if "@" not in tok:
+        return tok
+    if len(tok) > MAX_MASK_TOKEN:
+        return "***" if (":" in tok) else tok
+    i = tok.find("://")
+    if i > 0:
+        k = i
+        while k > 0 and tok[k - 1] in _SCHEME_CHARS:
+            k -= 1
+        if "@" in tok[:k]:                     # user info before the scheme
+            return "***" + tok[tok.rfind("@", 0, k):]
+        pre, rest = tok[:i + 3], tok[i + 3:]
+        at = rest.rfind("@")
+        if at < 0:
+            return tok
+        slash = rest.find("/")
+        if 0 <= slash < at and _real_host(rest[:slash]):
+            return tok
+        return pre + "***" + rest[at:]
+    at = tok.rfind("@")
+    left = tok[:at]
+    if at > 0 and ":" in left and not left.startswith("@"):
+        return "***" + tok[at:]
+    return tok
 
 
 def mask(text: str) -> str:
-    """Hide user:password (or a token in the user name) in URL-shaped tokens in
-    free text, with or without a scheme. Other text, e-mail addresses, paths
-    like medium.com/@user and BibTeX '@entries' are left unchanged."""
-    text = _SCHEME_URL.sub(_mask_scheme_url, str(text))
-    return _USERINFO_BARE.sub("***@", text)
+    """Hide user info (user:password, or a token used as the user name) in
+    URL-shaped tokens in free text. Linear in the length of the text."""
+    text = str(text)
+    if "@" not in text:
+        return text
+    parts = _TOKEN_SPLIT.split(text)
+    return "".join(p if (n % 2 or "@" not in p) else _mask_token(p) for n, p in enumerate(parts))
+
+
+_ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
+
+
+def _printable(v: str) -> str:
+    """No terminal escape sequences or control characters from user values."""
+    v = _ANSI.sub("", v)
+    return "".join(c for c in v if c >= " " and c != "\x7f")
 
 
 def describe(value) -> str:
-    """A safe stand-in for a URL-like value the user gave that kx rejects:
-    everything before the last '@' of the authority, and any ?query or
-    #fragment, replaced by ***. Never the raw value."""
-    v = str(value).strip()
+    """A safe stand-in for a URL-like value the user gave that kx rejects: the
+    scheme, host and path are shown, but everything before the last '@', and
+    any ?query or #fragment, is replaced by ***, and control characters and
+    terminal escape sequences are removed."""
+    v = _printable(str(value)).strip()
     scheme, sep, rest = v.partition("://")
     if not sep or not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9+.\-]*", scheme):
         scheme, sep, rest = "", "", v  # 'u:pw@https://h': no real scheme, so mask from the start
@@ -462,5 +514,13 @@ def write_text_atomic(path: Path, text: str, private: bool = False) -> None:
             fh.write(text)
         os.chmod(tmp, 0o600)
     else:
-        tmp.write_text(text, encoding="utf-8")
+        # A fresh temp file (a planted link at <file>.tmp is removed, not written through);
+        # the mode follows the umask, as for any file the user asks kx to write.
+        try:
+            tmp.unlink()
+        except FileNotFoundError:
+            pass
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o666)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
     os.replace(tmp, path)

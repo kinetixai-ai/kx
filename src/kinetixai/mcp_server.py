@@ -451,6 +451,25 @@ def default_config_file(client: str) -> Path | None:
 MAX_CLIENT_CONFIG_BYTES = 4 * 1024 * 1024
 
 
+def _read_bounded(path: Path) -> str:
+    """Read a client config through one handle without following a link, at
+    most MAX_CLIENT_CONFIG_BYTES (no stat-then-read race)."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError as exc:
+        raise ConfigWriteError(f"{path} could not be opened ({exc.strerror}); left it unchanged.")
+    with os.fdopen(fd, "rb") as fh:
+        data = fh.read(MAX_CLIENT_CONFIG_BYTES + 1)
+    if len(data) > MAX_CLIENT_CONFIG_BYTES:
+        raise ConfigWriteError(f"{path} is larger than {MAX_CLIENT_CONFIG_BYTES // (1024 * 1024)} MiB; "
+                               "left it unchanged. Paste the snippet by hand.")
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        raise ConfigWriteError(f"{path} is not UTF-8 text; left it unchanged.")
+
+
 def _write_new(path: Path, data: bytes) -> None:
     """Write a fresh file: an old file or a link at `path` is removed first, and the
     new one is created owner-only with O_EXCL, so nothing else can be written
@@ -489,10 +508,7 @@ def write_config(client: str, file: Path | str | None = None, cmd: str | None = 
     if existed:
         if not path.is_file():
             raise ConfigWriteError(f"{path} is not a file.")
-        if path.stat().st_size > MAX_CLIENT_CONFIG_BYTES:
-            raise ConfigWriteError(f"{path} is larger than {MAX_CLIENT_CONFIG_BYTES // (1024 * 1024)} MiB; "
-                                   "left it unchanged. Paste the snippet by hand.")
-        original = path.read_text(encoding="utf-8")
+        original = _read_bounded(path)
         if original.strip():
             try:
                 data = json.loads(original)

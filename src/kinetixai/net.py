@@ -16,6 +16,63 @@ MAX_WAIT = 8.0  # never sleep longer than this for a Retry-After
 _sleep = time.sleep  # patched in tests
 
 
+MAX_BYTES = 128 * 1024 * 1024  # any single response kx reads (PDFs included)
+MiB = 1024 * 1024
+
+
+class ResponseTooLarge(httpx.ReadError):
+    """A response passed the byte cap; kx stopped reading it."""
+
+
+class DeadlineExceeded(httpx.ReadTimeout):
+    """A response took longer than its total deadline (timeouts are per read)."""
+
+
+class _CappedStream(httpx.SyncByteStream):
+    def __init__(self, inner, request, max_bytes: int, deadline_at: float | None):
+        self.inner, self.request, self.max_bytes, self.deadline_at = inner, request, max_bytes, deadline_at
+
+    def __iter__(self):
+        total = 0
+        for chunk in self.inner:
+            total += len(chunk)
+            if total > self.max_bytes:
+                raise ResponseTooLarge(f"larger than {self.max_bytes // MiB} MiB", request=self.request)
+            if self.deadline_at is not None and time.monotonic() > self.deadline_at:
+                raise DeadlineExceeded("took too long in total", request=self.request)
+            yield chunk
+
+    def close(self):
+        self.inner.close()
+
+
+class CappedTransport(httpx.BaseTransport):
+    """Wraps a transport: every response body is cut off past max_bytes (raw,
+    before decompression), and past `deadline` seconds from the request."""
+
+    def __init__(self, inner: httpx.BaseTransport, max_bytes: int, deadline: float | None):
+        self.inner, self.max_bytes, self.deadline = inner, max_bytes, deadline
+
+    def handle_request(self, request):
+        start = time.monotonic()
+        r = self.inner.handle_request(request)
+        deadline_at = start + self.deadline if self.deadline else None
+        return httpx.Response(r.status_code, headers=r.headers, extensions=r.extensions, request=request,
+                              stream=_CappedStream(r.stream, request, self.max_bytes, deadline_at))
+
+    def close(self):
+        self.inner.close()
+
+
+def cap(c: httpx.Client, max_bytes: int = MAX_BYTES, deadline: float | None = None) -> httpx.Client:
+    """Put every transport of a client (the default one and any proxy mounts
+    from the environment) behind CappedTransport."""
+    c._transport = CappedTransport(c._transport, max_bytes, deadline)
+    c._mounts = {k: (CappedTransport(v, max_bytes, deadline) if v is not None else None)
+                 for k, v in c._mounts.items()}
+    return c
+
+
 class SourceError(Exception):
     """A public service could not answer. The message is safe to show."""
 
@@ -30,14 +87,15 @@ class RateLimited(SourceError):
 
 
 def client(headers: dict | None = None, timeout: httpx.Timeout | float | None = None,
-           direct: bool = False) -> httpx.Client:
+           direct: bool = False, max_bytes: int = MAX_BYTES, deadline: float | None = None) -> httpx.Client:
     """direct=True (loopback KinetixAI endpoint): ignore the environment's proxy
     settings (httpx would otherwise send even localhost through HTTP_PROXY) and
     do not follow redirects, so the token and question never leave the machine."""
     h = {"User-Agent": UA}
     if headers:
         h.update(headers)
-    return httpx.Client(timeout=timeout or TIMEOUT, follow_redirects=not direct, headers=h, trust_env=not direct)
+    return cap(httpx.Client(timeout=timeout or TIMEOUT, follow_redirects=not direct, headers=h,
+                            trust_env=not direct), max_bytes, deadline)
 
 
 def _retry_after(r: httpx.Response) -> float | None:
@@ -82,7 +140,10 @@ def send_capped(c: httpx.Client, method: str, url: str, max_bytes: int, *, sourc
             chunks.append(chunk)
     finally:
         r.close()
-    return httpx.Response(r.status_code, headers=r.headers, content=b"".join(chunks), request=req)
+    # iter_bytes() already decompressed the body: drop the headers that describe the wire form
+    headers = [(k, v) for k, v in r.headers.multi_items() if k.lower() not in ("content-encoding", "content-length",
+                                                                              "transfer-encoding")]
+    return httpx.Response(r.status_code, headers=headers, content=b"".join(chunks), request=req)
 
 
 def request(
@@ -101,6 +162,8 @@ def request(
         try:
             r = (send_capped(c, method, url, max_bytes, source=source, **kwargs) if max_bytes
                  else c.request(method, url, **kwargs))
+        except ResponseTooLarge as exc:
+            raise SourceError(source, f"the answer is {exc}; kx stopped reading it.")
         except httpx.TimeoutException:
             if attempt < retries:
                 attempt += 1

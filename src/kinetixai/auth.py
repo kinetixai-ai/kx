@@ -33,10 +33,15 @@ def creds_path() -> Path:
     return config.config_dir() / "credentials.json"
 
 
-def _keyring():
-    if os.environ.get("KX_NO_KEYRING") == "1" or config.get("token_store") == "file":
+def _keyring(any_store: bool = False):
+    """The OS keyring, or None. any_store=True (logout) looks there even when the
+    settings say token_store=file or were refused: removing a token is always
+    allowed, and a token left behind would stay valid."""
+    if os.environ.get("KX_NO_KEYRING") == "1":
         return None
-    if config.refusal():
+    if not any_store and config.get("token_store") == "file":
+        return None
+    if not any_store and config.refusal():
         # The settings file (which may say token_store=file) was refused: do not guess
         # the keyring; use the file store, which has its own checks.
         return None
@@ -114,12 +119,12 @@ def save(endpoint: str, token: str) -> str:
     return str(creds_path())
 
 
-def load(endpoint: str) -> str | None:
+def load(endpoint: str, any_store: bool = False) -> str | None:
     env = os.environ.get("KX_TOKEN")
     if env:
         return env.strip()
     endpoint = endpoint.rstrip("/")
-    kr = _keyring()
+    kr = _keyring(any_store)
     if kr is not None:
         try:
             tok = kr.get_password(SERVICE, endpoint)
@@ -152,10 +157,13 @@ def _forget_file(endpoint: str) -> None:
         _write_file(data)
 
 
-def delete(endpoint: str) -> bool:
+def delete(endpoint: str, any_store: bool = False) -> bool:
+    """Remove the token from the keyring, then from the file. If the file is
+    refused after the keyring copy was removed, CredentialsRefused says so
+    (keyring_removed=True), so the caller can report what actually happened."""
     endpoint = endpoint.rstrip("/")
     found = False
-    kr = _keyring()
+    kr = _keyring(any_store)
     if kr is not None:
         try:
             if kr.get_password(SERVICE, endpoint):
@@ -163,7 +171,12 @@ def delete(endpoint: str) -> bool:
                 found = True
         except Exception:
             pass
-    if _read_file().get(endpoint):
+    try:
+        data = _read_file()
+    except CredentialsRefused as exc:
+        exc.keyring_removed = found
+        raise
+    if data.get(endpoint):
         _forget_file(endpoint)
         found = True
     return found

@@ -26,10 +26,13 @@ What kx does to keep you safe:
 - If kx's config folder can be changed by other OS users, kx warns but still
   uses a `config.json` there that passes its own checks. Make the folder
   private (`chmod 700`) on shared machines.
-- Credentials in URLs are masked wherever kx prints them. In a URL with a
-  scheme, the text before the first '/' is taken as the authority: if it has
-  an '@' or a ':' that is not a port, everything up to the last '@' is hidden.
-  Rejected values are never echoed; kx shows a masked form instead.
+- Every URL kx itself prints (settings, endpoints, Ollama, doctor probes)
+  goes through `redact_url`, which hides user info. `mask()` is a backstop on
+  free text and every `--json` string: in a token with a scheme it hides
+  everything after '://' up to the last '@', unless that '@' follows a '/'
+  after a real host (dotted name, IP or localhost, optional port). It runs in
+  linear time. A rejected URL is shown as scheme, host and path with user
+  info, query and fragment replaced by `***`.
 - `kx mcp --config <client> --write` refuses a client config that is a
   symbolic link (it would replace the link with a file); pass `--file` with
   the real path. Its temporary file and `.bak` copy are created owner-only.
