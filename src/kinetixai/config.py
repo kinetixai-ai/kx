@@ -57,7 +57,9 @@ def refusal() -> str | None:
 def mask(text: str) -> str:
     """Hide anything between '//' and '@' (user:password) in free text, for
     warnings that echo a value the user stored or exported."""
-    return re.sub(r"(?<=//)[^/@\s]+@", "***@", str(text))
+    text = re.sub(r"(?<=//)[^/@\s]+@", "***@", str(text))
+    text = re.sub(r"\?[^\s'\"#]*", "?***", text)  # query strings can carry tokens
+    return re.sub(r"#[^\s'\"]*", "#***", text)       # and so can fragments
 
 
 def redact_url(url):
@@ -71,8 +73,8 @@ def redact_url(url):
         host = p.hostname or ""
         if ":" in host:
             host = f"[{host}]"
-        user = (p.username or "") + (":***" if p.password is not None else "")
-        netloc = f"{user}@{host}" + (f":{p.port}" if p.port else "")
+        # Both parts hidden: a token is sometimes put in the user name (https://TOKEN@host).
+        netloc = f"***@{host}" + (f":{p.port}" if p.port else "")
         return p._replace(netloc=netloc).geturl()
     except ValueError:
         return "(invalid URL)"
@@ -99,7 +101,9 @@ def valid_url(value) -> bool:
         parts.port  # raises ValueError on a bad port
     except ValueError:
         return False
-    return parts.scheme in ("http", "https") and bool(host) and not any(c.isspace() for c in value)
+    # No query string or fragment: endpoints do not need them, and they can carry secrets (?token=...).
+    return (parts.scheme in ("http", "https") and bool(host) and not any(c.isspace() for c in value)
+            and not parts.query and not parts.fragment and "?" not in value and "#" not in value)
 
 
 def validate(key: str, value):
@@ -125,7 +129,8 @@ def validate(key: str, value):
     value = value.strip()
     if key in URL_KEYS:
         if not valid_url(value):
-            raise ValueError(f"{key} must be an http(s) URL like https://kinetixai.ai, not {mask(value)!r}.")
+            raise ValueError(f"{key} must be an http(s) URL like https://kinetixai.ai, with no ?query or #fragment "
+                             f"(they can hold secrets), not {mask(value)!r}.")
         return value.rstrip("/")
     if key == "token_store" and value not in TOKEN_STORES:
         raise ValueError("token_store must be auto or file.")

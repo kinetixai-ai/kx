@@ -55,6 +55,18 @@
 - A `config.json` that is not valid JSON (or not an object) is a refusal
   too: reported to agents, and `kx config set` will not overwrite it.
   **Behaviour change:** before, `config set` replaced such a file.
+- **Behaviour change:** `endpoint` and `ollama_url` (and `KINETIXAI_ENDPOINT`,
+  `OLLAMA_HOST`) refuse URLs with a `?query` or `#fragment`, which can hold
+  secrets; an old stored value like that is ignored with a warning that does
+  not print it. When a local Ollama answers with a redirect, `rag_ask` says
+  so in its note (nothing is followed).
+- Every `--json` output masks user:password (and a token used as the user
+  name) in any URL; `login`/`logout`/`whoami --json` print the masked
+  endpoint. Masked URLs show `***@host`.
+- Requests to a loopback KinetixAI endpoint do not follow redirects (a
+  redirect is an error that says so); `kx doctor` probes a loopback endpoint
+  without the proxy. Malformed Ollama replies (wrong model list, chat or
+  embedding shapes) are handled as errors or "not running", never a crash.
 - Requests to a loopback KinetixAI endpoint (development) ignore the proxy
   settings, so the bearer token is never sent through a proxy. Passwords in
   the endpoint URL are masked in `kx doctor`, login/whoami/logout/ask messages,

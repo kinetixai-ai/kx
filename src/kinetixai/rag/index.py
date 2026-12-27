@@ -444,10 +444,12 @@ def ask(question: str, k: int = 5, llm: bool = True, model: str | None = None, c
                           "send your documents' text off this machine for an agent unless you run "
                           "`kx config set allow_remote_ollama true`.")
         return done(result)
-    installed = ollama.models(url)
+    why: list = []
+    installed = ollama.models(url, why=why)
     model = model or cfg["ollama_model"]
     if installed is None:
-        result["note"] = f"{shown} is not running, so here are the best passages. Start Ollama for written answers."
+        result["note"] = (f"{why[0]} Here are the best passages." if why else
+                          f"{shown} is not running, so here are the best passages. Start Ollama for written answers.")
         return done(result)
     if not ollama.has_model(installed, model):
         result["note"] = f"Model {model} is not pulled. Run: ollama pull {model}. Showing passages instead."

@@ -19,7 +19,21 @@ console = Console()
 err = Console(stderr=True)
 
 
+def _no_userinfo(obj):
+    """Backstop for every --json output: user:password (or a token in the user
+    name) inside any URL-like string is replaced by ***."""
+    from .config import mask
+    if isinstance(obj, str):
+        return mask(obj) if "@" in obj and "//" in obj else obj
+    if isinstance(obj, dict):
+        return {k: _no_userinfo(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_no_userinfo(v) for v in obj]
+    return obj
+
+
 def emit_json(data) -> None:
+    data = _no_userinfo(json.loads(json.dumps(data, default=str)))
     sys.stdout.write(json.dumps(data, indent=2, ensure_ascii=True, default=str) + "\n")
     sys.stdout.flush()
 

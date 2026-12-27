@@ -322,7 +322,7 @@ def login(
     where = auth.save(ep, token)
     store = "keyring" if where == "keyring" else "file"
     if json_out:
-        output.emit_json({"ok": True, "endpoint": ep, "email": user.get("email"), "store": store,
+        output.emit_json({"ok": True, "endpoint": config.redact_url(ep), "email": user.get("email"), "store": store,
                           "path": None if store == "keyring" else where})
     else:
         output.console.print(f"[green]Logged in[/green] to {config.redact_url(ep)} as [bold]{user.get('email')}[/bold].")
@@ -352,7 +352,7 @@ def logout(
     if os.environ.get("KX_TOKEN"):
         output.warn("KX_TOKEN is set in your environment; unset it too.")
     if json_out:
-        output.emit_json({"ok": True, "endpoint": ep, "revoked": revoked, "removed": removed})
+        output.emit_json({"ok": True, "endpoint": config.redact_url(ep), "revoked": revoked, "removed": removed})
     elif not token:
         output.console.print("Not logged in.")
     else:
@@ -370,14 +370,14 @@ def whoami(
     token = auth.load(ep)
     if not token:
         if json_out:
-            output.emit_json({"endpoint": ep, "user": None})
+            output.emit_json({"endpoint": config.redact_url(ep), "user": None})
         else:
             output.error(f"not logged in. Create a token at {config.redact_url(ep)}/account/tokens/ and run `kx login`.")
         raise typer.Exit(code=1)
     with _client(ep) as client:
         user = KinetixApi(ep, client, token).me()
     if json_out:
-        output.emit_json({"endpoint": ep, "user": user, "token_source": auth.source(ep)})
+        output.emit_json({"endpoint": config.redact_url(ep), "user": user, "token_source": auth.source(ep)})
         if not user:
             raise typer.Exit(code=1)
         return

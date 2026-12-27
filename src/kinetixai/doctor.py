@@ -91,9 +91,12 @@ def run(offline: bool = False) -> dict:
         "embed_model_ready": ollama.has_model(installed, cfg["embed_model"]),
     }
     if not offline:
-        with net.client(timeout=httpx.Timeout(6.0, connect=4.0)) as c:
+        from .rag.ollama import is_local
+        t = httpx.Timeout(6.0, connect=4.0)
+        with net.client(timeout=t) as c, net.client(timeout=t, direct=is_local(endpoint)) as ep_client:
             for name, probe in PROBES:
-                checks["network"].append(_probe(name, probe or f"{endpoint}/api/auth/me", c))
+                # the endpoint probe may carry user:password in the URL: never via a proxy when loopback
+                checks["network"].append(_probe(name, probe or f"{endpoint}/api/auth/me", c if probe else ep_client))
     checks["advice"] = advice(checks)
     checks["failed"] = failed(checks)
     checks["ok"] = not checks["failed"]

@@ -60,6 +60,11 @@ class KinetixApi:
             raise ApiError(f"{self.shown!r} is not a valid endpoint. Fix it with `kx config set endpoint https://kinetixai.ai`.")
         except httpx.HTTPError as exc:
             raise ApiError(f"could not reach {self.shown} ({exc.__class__.__name__}).")
+        if 300 <= r.status_code < 400:
+            # Redirects are not followed for loopback endpoints (the token and the
+            # question must not leave the machine); elsewhere httpx followed them.
+            raise ApiError(f"{self.shown} answered with a redirect (HTTP {r.status_code}); kx did not follow it. "
+                           "Set the endpoint to the final address with `kx config set endpoint`.", r.status_code)
         if r.status_code == 404:
             raise ApiError(
                 "the KinetixAI API is not available at this endpoint. "

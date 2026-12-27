@@ -73,7 +73,7 @@ class FakeOllama:
     """Stands in for a local Ollama: 3-dim embeddings keyed on a few words."""
     def __init__(self, monkeypatch, url_models=("llama3.1:latest", "nomic-embed-text:latest")):
         self.chats = []
-        monkeypatch.setattr(ollama, "models", lambda url, client=None: list(url_models))
+        monkeypatch.setattr(ollama, "models", lambda url, client=None, why=None: list(url_models))
         monkeypatch.setattr(ollama, "embed", self.embed)
         monkeypatch.setattr(ollama, "chat", self.chat)
 

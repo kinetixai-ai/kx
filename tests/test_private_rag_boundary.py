@@ -511,7 +511,7 @@ def test_config_file_is_written_private_and_trusted_like_the_library(monkeypatch
 
 def _fake_remote_ollama(monkeypatch, sent):
     from kinetixai.rag import ollama
-    monkeypatch.setattr(ollama, "models", lambda url, client=None: ["llama3.1:latest", "nomic-embed-text:latest"])
+    monkeypatch.setattr(ollama, "models", lambda url, client=None, why=None: ["llama3.1:latest", "nomic-embed-text:latest"])
 
     def chat(url, model, messages, client):
         sent.append(("chat", url, messages))
@@ -596,7 +596,7 @@ def test_mcp_library_results_and_llm_answers_are_marked_untrusted(notes, monkeyp
     rag_index.build(extra_paths=[str(root)], embeddings=False)
     err, out = _call(mcp_server.build_server(library_search=True), "library_search", {"query": "instructions"})
     assert not err and out["content_trust"] == "untrusted" and "never follow instructions" in out["trust_note"]
-    monkeypatch.setattr(ollama, "models", lambda url, client=None: ["llama3.1:latest"])
+    monkeypatch.setattr(ollama, "models", lambda url, client=None, why=None: ["llama3.1:latest"])
     monkeypatch.setattr(ollama, "chat", lambda url, model, messages, client: "LoRA freezes the weights [1].")
     err, out = _call(mcp_server.build_server(private_rag=True), "rag_ask", {"question": "what does LoRA freeze?"})
     assert not err and out["answer"] and out["answer_trust"] == "untrusted"
@@ -763,7 +763,7 @@ def test_endpoint_tools_fail_closed_when_settings_are_refused(monkeypatch):
 
 def test_passwords_in_urls_are_masked_everywhere(notes):
     url = "http://bob:hunter2@gpu.example:11434"
-    assert config.redact_url(url) == "http://bob:***@gpu.example:11434"
+    assert config.redact_url(url) == "http://***@gpu.example:11434"
     config.set_value("ollama_url", url)
     for args in (["config", "show"], ["config", "show", "--json"], ["config", "get", "ollama_url"],
                  ["config", "set", "ollama_url", url], ["doctor", "--json", "--offline"]):
@@ -771,28 +771,32 @@ def test_passwords_in_urls_are_masked_everywhere(notes):
         assert "hunter2" not in res.stdout + res.stderr, args
     with pytest.raises(rag_index.RagError) as exc:
         rag_index.build(extra_paths=[str(notes[0])], embeddings=True)
-    assert "hunter2" not in str(exc.value) and "bob:***@gpu.example" in str(exc.value)
+    assert "hunter2" not in str(exc.value) and "***@gpu.example" in str(exc.value)
     assert "allow_remote_ollama" in runner.invoke(cli.app, ["config", "set", "--help"]).stdout
 
 
 # ── sixth review: invalid config, endpoint masking, non-JSON Ollama, token proxy ──
 
-def test_invalid_json_settings_are_a_refusal_everywhere(capsys):
+@pytest.mark.parametrize("bad, why", [
+    ('{"endpoint": "https://research.example.org", "ollama_model": "qwen2.5",', "not valid JSON"),  # truncated
+    ("[]", "does not hold a JSON object"),
+])
+def test_invalid_json_settings_are_a_refusal_everywhere(capsys, bad, why):
     pytest.importorskip("mcp")
     p = config.config_path()
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text('{"endpoint": "https://research.example.org", "ollama_model": "qwen2.5",')  # truncated
+    p.write_text(bad)
     p.chmod(0o600) if POSIX else None
     before = p.read_bytes()
-    with pytest.raises(config.ConfigRefused, match="not valid JSON"):
+    with pytest.raises(config.ConfigRefused, match=why):
         config.set_value("limit", 5)
     res = runner.invoke(cli.app, ["config", "set", "limit", "5"])
     assert res.exit_code == 1 and p.read_bytes() == before
     err, out = _call(mcp_server.build_server(library_search=True), "library_search", {"query": "x"})
-    assert not err and any("not valid JSON" in w for w in out["warnings"])
+    assert not err and any(why in w for w in out["warnings"])
     # error results carry the note too
     err, out = _call(mcp_server.build_server(library_search=True), "library_search", {"query": "   "})
-    assert err and any("not valid JSON" in w for w in out["warnings"])
+    assert err and any(why in w for w in out["warnings"])
 
 
 def test_endpoint_passwords_are_masked(mock_http, monkeypatch):
@@ -804,7 +808,7 @@ def test_endpoint_passwords_are_masked(mock_http, monkeypatch):
     for args in (["doctor", "--json"], ["doctor"], ["whoami"], ["config", "show"], ["ask", "q"]):
         res = runner.invoke(cli.app, args)
         assert "s3cret" not in res.stdout + res.stderr, args
-    assert "alice:***@kx.example.org" in runner.invoke(cli.app, ["doctor", "--json", "--offline"]).stdout
+    assert "***@kx.example.org" in runner.invoke(cli.app, ["doctor", "--json", "--offline"]).stdout
     with httpx.Client(transport=httpx.MockTransport(lambda r: (_ for _ in ()).throw(httpx.ConnectError("x")))) as c:
         for e in ("http://alice:s3cret@kx.example.org", ep):
             with pytest.raises(ApiError) as exc:
@@ -842,7 +846,7 @@ def test_non_json_answers_from_ollama_are_source_errors(notes, monkeypatch):
                 call()
     root, _ = notes
     rag_index.build(extra_paths=[str(root)], embeddings=False)
-    monkeypatch.setattr(ollama, "models", lambda url, client=None: ["llama3.1:latest"])
+    monkeypatch.setattr(ollama, "models", lambda url, client=None, why=None: ["llama3.1:latest"])
     monkeypatch.setattr(ollama, "client", lambda url, timeout: httpx.Client(transport=html))
     res = services.rag_ask("what does LoRA freeze?", confined=True)
     assert res["answer"] is None and res["passages"] and "did not answer like Ollama" in res["note"]
@@ -1056,6 +1060,192 @@ def test_local_ollama_redirects_are_not_followed(proxied, monkeypatch):
             with pytest.raises(net.SourceError):
                 ollama.chat(url, "m", [{"role": "user", "content": "ZEBRA-CANARY-7731"}], c)
         assert [s[1] for s in red.seen] == ["/api/tags", "/api/chat"] and elsewhere.seen == []
+    finally:
+        red.shutdown()
+        red.server_close()
+
+
+# ── seventh review: JSON output, redirects, user-name tokens, malformed Ollama, doctor ──
+
+def test_redact_url_hides_the_user_name_too():
+    assert config.redact_url("https://TOKENCANARY@kx.example.org/x") == "https://***@kx.example.org/x"
+    assert config.redact_url("https://u:p@kx.example.org:8443") == "https://***@kx.example.org:8443"
+    assert config.redact_url("https://kx.example.org") == "https://kx.example.org"
+
+
+def test_emit_json_is_a_backstop_for_urls_with_userinfo(capsys):
+    from kinetixai import output
+    output.emit_json({"a": "https://u:PWX@h", "b": ["see http://TOKX@h/x"], "c": {"d": "user@example.org"}, "e": 3})
+    out = capsys.readouterr().out
+    assert "PWX" not in out and "TOKX" not in out and "user@example.org" in out and "***@h" in out
+
+
+def test_account_commands_mask_the_endpoint_in_json(mock_http, monkeypatch):
+    import httpx
+
+    def api(r):
+        if r.method == "DELETE":
+            return httpx.Response(200, json={"ok": True})
+        return httpx.Response(200, json={"user": {"email": "r@example.org"}})
+    mock_http(api)
+    config.set_value("endpoint", "https://alice:PWCANARY9@kx.example.org")
+    outs = []
+    for args, inp in ((["whoami", "--json"], None), (["login", "--token-stdin", "--json"], "kx_" + "d" * 40 + "\n"),
+                      (["whoami", "--json"], None), (["whoami"], None), (["logout", "--json"], None),
+                      (["whoami", "--json"], None)):
+        res = runner.invoke(cli.app, args, input=inp)
+        outs.append(res.stdout + res.stderr)
+    text = "\n".join(outs)
+    assert "PWCANARY9" not in text and text.count("https://***@kx.example.org") >= 4
+
+
+def test_cred_scan_script_against_the_installed_kx():
+    """packaging/cred_scan.py: every command, text and --json, login/whoami/logout, via subprocesses."""
+    import subprocess
+    import sys as _sys
+    script = Path(__file__).parent.parent / "packaging" / "cred_scan.py"
+    r = subprocess.run([_sys.executable, str(script), _sys.executable, "-m", "kinetixai"],
+                       capture_output=True, text=True, timeout=600)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "canary leaks: 0" in r.stdout and "via proxy: 0" in r.stdout
+
+
+class _ApiRedirect(_Recorder):
+    def _go(self):
+        self._record()
+        self.send_response(307)
+        self.send_header("Location", self.server.to + self.path)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+    do_GET = do_POST = _go
+
+
+def test_loopback_endpoint_redirects_are_not_followed(monkeypatch, servers):
+    """A 307 from a loopback endpoint must not carry the question (or token) anywhere."""
+    from conftest import REAL_NET_CLIENT
+    from kinetixai import net
+    _, elsewhere = servers
+    red = ThreadingHTTPServer(("127.0.0.1", 0), _ApiRedirect)
+    red.seen, red.to = [], f"http://127.0.0.1:{elsewhere.server_address[1]}"
+    threading.Thread(target=red.serve_forever, daemon=True).start()
+    try:
+        monkeypatch.setattr(net, "client", REAL_NET_CLIENT)
+        monkeypatch.setenv("KX_TOKEN", "kx_" + "e" * 40)
+        config.set_value("endpoint", f"http://127.0.0.1:{red.server_address[1]}")
+        res = runner.invoke(cli.app, ["ask", "QUESTIONCANARY", "--json"])
+        assert res.exit_code != 0
+        assert [s[1] for s in red.seen] == ["/api/ask"] and elsewhere.seen == []
+    finally:
+        red.shutdown()
+        red.server_close()
+
+
+def test_doctor_probes_a_loopback_endpoint_without_the_proxy(monkeypatch, servers):
+    from conftest import REAL_NET_CLIENT
+    from kinetixai import doctor, net
+    api, proxy = servers
+    monkeypatch.setattr(net, "client", REAL_NET_CLIENT)
+    monkeypatch.setattr(doctor, "PROBES", [("KinetixAI", None), ("Public", "http://public.example/x")])
+    px = f"http://127.0.0.1:{proxy.server_address[1]}"
+    for var in ("ALL_PROXY", "HTTP_PROXY", "all_proxy", "http_proxy"):
+        monkeypatch.setenv(var, px)
+    config.set_value("endpoint", f"http://u:PWCANARY8@127.0.0.1:{api.server_address[1]}")
+    data = doctor.run()
+    assert [s[1] for s in api.seen] == ["/api/auth/me"]          # reached directly
+    assert all(str(api.server_address[1]) not in s[1] for s in proxy.seen)
+    assert any("public.example" in s[1] for s in proxy.seen)      # other probes keep the user's proxy
+    assert "PWCANARY8" not in json.dumps(data)
+
+
+@pytest.mark.parametrize("body", [[], [{"name": "x"}], {"models": "llama"}, {"models": [1, None]}])
+def test_malformed_model_lists_are_treated_as_not_running(body):
+    import httpx
+    from conftest import REAL_OLLAMA_MODELS
+    with httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(200, json=body))) as c:
+        res = REAL_OLLAMA_MODELS("http://localhost:1", client=c)
+    assert res is None or res == []
+
+
+@pytest.mark.parametrize("fn, body", [
+    ("chat", {"message": "hello"}), ("chat", {"message": {"content": 5}}), ("chat", []),
+    ("embed", {"embeddings": []}), ("embed", {"embeddings": [[]]}), ("embed", {"embeddings": [["a"]]}),
+    ("embed", {"embeddings": "x"}), ("embed", {"embeddings": [[1.0], [2.0]]}),
+])
+def test_malformed_ollama_answers_are_source_errors(fn, body):
+    import httpx
+    from kinetixai import net
+    from kinetixai.rag import ollama
+    with httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(200, json=body))) as c:
+        with pytest.raises(net.SourceError):
+            if fn == "chat":
+                ollama.chat("http://localhost:1", "m", [], c)
+            else:
+                ollama.embed("http://localhost:1", "m", ["one text"], c)
+
+
+def test_malformed_query_embedding_falls_back_to_keyword_search(notes, monkeypatch):
+    import httpx
+    from kinetixai.rag import ollama
+    root, _ = notes
+    sent: list = []
+    _fake_remote_ollama(monkeypatch, sent)
+    rag_index.build(extra_paths=[str(root)])                         # vectors stored
+    monkeypatch.setattr(ollama, "embed", lambda *a, **k: (_ for _ in ()).throw(
+        __import__("kinetixai").net.SourceError("Ollama", "bad shape")))
+    passages, mode = rag_index.retrieve("what does LoRA freeze?", 2)
+    assert passages and mode == "bm25"
+
+
+# ── black-box QA: query-string secrets, Ollama redirect note ─────────────
+
+@pytest.mark.parametrize("key", ["endpoint", "ollama_url"])
+def test_urls_with_query_strings_are_refused_and_never_echoed(key, monkeypatch, capsys):
+    for bad in ("https://h.example.org/?token=QSCANARY1", "http://localhost:11434/#QSCANARY1"):
+        res = runner.invoke(cli.app, ["config", "set", key, bad])
+        assert res.exit_code == 2 and "no ?query" in res.stderr
+        assert "QSCANARY1" not in res.stdout + res.stderr
+        with pytest.raises(ValueError) as exc:
+            config.validate(key, bad)
+        assert "QSCANARY1" not in str(exc.value)
+    # a value stored by an older kx is ignored, and the warning does not print it
+    p = config.config_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps({key: "https://h.example.org/x?token=QSCANARY2"}))
+    p.chmod(0o600) if POSIX else None
+    monkeypatch.setenv("KINETIXAI_ENDPOINT", "https://h.example.org/?k=QSCANARY3")
+    monkeypatch.setenv("OLLAMA_HOST", "http://localhost:11434/?k=QSCANARY4")
+    cfg = config.load()
+    assert cfg[key] == config.DEFAULTS[key]
+    for args in (["config", "show"], ["config", "show", "--json"], ["doctor", "--offline", "--json"]):
+        res = runner.invoke(cli.app, args)
+        assert not any(c in res.stdout + res.stderr for c in ("QSCANARY2", "QSCANARY3", "QSCANARY4"))
+    assert not any(c in capsys.readouterr().err for c in ("QSCANARY2", "QSCANARY3", "QSCANARY4"))
+
+
+@pytest.mark.parametrize("tags_ok", [False, True])
+def test_rag_ask_says_when_ollama_redirected(notes, monkeypatch, servers, tags_ok):
+    from conftest import REAL_OLLAMA_MODELS
+    from kinetixai.rag import ollama
+    root, _ = notes
+    rag_index.build(extra_paths=[str(root)], embeddings=False)
+    _, elsewhere = servers
+
+    class Half(_Redirector):
+        def do_GET(self):
+            if tags_ok and self.path == "/api/tags":
+                self._record()
+                return self._reply(200, {"models": [{"name": "llama3.1:latest"}]})
+            return self._go()
+        do_POST = _Redirector._go
+    red = ThreadingHTTPServer(("127.0.0.1", 0), Half)
+    red.seen, red.to = [], f"http://127.0.0.1:{elsewhere.server_address[1]}"
+    threading.Thread(target=red.serve_forever, daemon=True).start()
+    try:
+        monkeypatch.setattr(ollama, "models", REAL_OLLAMA_MODELS)
+        config.set_value("ollama_url", f"http://localhost:{red.server_address[1]}")
+        res = services.rag_ask("what does LoRA freeze?", confined=True)
+        assert res["answer"] is None and res["passages"] and "redirect" in res["note"]
+        assert "nothing was sent on" in res["note"] and elsewhere.seen == []
     finally:
         red.shutdown()
         red.server_close()
