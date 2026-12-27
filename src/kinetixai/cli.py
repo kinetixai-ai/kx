@@ -293,11 +293,15 @@ def _endpoint(override: str | None = None) -> str:
             output.error(str(exc))
             raise typer.Exit(code=2)
     ep = config.get("endpoint").rstrip("/")
-    if config.endpoint_refusal():
-        # Fail closed: never send the token or question to the public default
-        # when the endpoint the user configured was refused.
-        output.error(f"{config.endpoint_refusal()} (see the warning above); kx will not fall back to "
-                     f"{config.DEFAULTS['endpoint']}. Fix it, or pass --endpoint.")
+    # Fail closed: never send the token or a question to the public default when
+    # the endpoint the user configured, or the whole settings file, was refused.
+    # A valid KINETIXAI_ENDPOINT still wins (it was set on purpose for this run).
+    refused = config.endpoint_refusal()
+    if not refused and config.refusal() and not os.environ.get("KINETIXAI_ENDPOINT"):
+        refused = config.refusal()
+    if refused:
+        output.error(f"{refused} (see the warning above), so kx will not use {config.DEFAULTS['endpoint']} "
+                     "in its place. Nothing was sent. Fix the settings file, or pass --endpoint.")
         raise typer.Exit(code=2)
     return ep
 

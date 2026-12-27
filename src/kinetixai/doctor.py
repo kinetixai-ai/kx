@@ -95,7 +95,7 @@ def run(offline: bool = False) -> dict:
         t = httpx.Timeout(6.0, connect=4.0)
         with net.client(timeout=t) as c, net.client(timeout=t, direct=is_loopback(endpoint)) as ep_client:
             for name, probe in PROBES:
-                # the endpoint probe may carry user:password in the URL: never via a proxy when loopback
+                # the KinetixAI endpoint probe never goes through a proxy when the endpoint is loopback
                 checks["network"].append(_probe(name, probe or f"{endpoint}/api/auth/me", c if probe else ep_client))
     checks["advice"] = advice(checks)
     checks["failed"] = failed(checks)

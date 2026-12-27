@@ -341,7 +341,7 @@ def ollama_allowed(cfg: dict, confined: bool) -> bool:
 
 
 def retrieve(question: str, k: int = 5, idx: dict | None = None, use_embeddings: bool = True,
-             confined: bool = False, sent: list | None = None) -> tuple[list[dict], str]:
+             confined: bool = False, sent: list | None = None, cfg: dict | None = None) -> tuple[list[dict], str]:
     """Top-k passages and the retrieval mode used ('bm25' or 'hybrid').
 
     confined=True (the MCP server): only passages _allowed() lets through,
@@ -379,7 +379,7 @@ def retrieve(question: str, k: int = 5, idx: dict | None = None, use_embeddings:
         if kw[i] > 0:
             fused[i] = 1.0 / (60 + r)
 
-    cfg = config.load()
+    cfg = cfg or config.load()
     if use_embeddings and idx.get("embed_model") and any(c.get("v") for c in chunks) and ollama_allowed(cfg, confined):
         installed = ollama.models(cfg["ollama_url"])
         if installed is not None and ollama.has_model(installed, idx["embed_model"]):
@@ -419,7 +419,7 @@ def ask(question: str, k: int = 5, llm: bool = True, model: str | None = None, c
     cfg = config.load()
     url = cfg["ollama_url"]
     sent: list = []  # what went to Ollama: decides "local", not whether it worked
-    passages, mode = retrieve(question, k, confined=confined, sent=sent)
+    passages, mode = retrieve(question, k, confined=confined, sent=sent, cfg=cfg)  # one config for the whole ask
     shown = "Ollama" if confined else f"Ollama at {_redact(url)}"
     result = {
         "question": question,

@@ -17,10 +17,11 @@ class Api(BaseHTTPRequestHandler):
     def _reply(self, code, body):
         d = json.dumps(body).encode(); self.send_response(code); self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(d))); self.end_headers(); self.wfile.write(d)
-    def do_GET(self): self._reply(200, {"user": {"email": "r@example.org", "plan": "free"}})
+    def do_GET(self): self.server.hits.append(self.path); self._reply(200, {"user": {"email": "r@example.org", "plan": "free"}})
     def do_POST(self):
+        self.server.hits.append(self.path)
         self.rfile.read(int(self.headers.get("Content-Length") or 0)); self._reply(200, {"answer": "ok", "citations": []})
-    def do_DELETE(self): self._reply(200, {"ok": True})
+    def do_DELETE(self): self.server.hits.append(self.path); self._reply(200, {"ok": True})
 class Px(Api):
     def do_GET(self):
         self.server.seen.append(self.path)
@@ -28,7 +29,7 @@ class Px(Api):
             self.server.auth.append(self.path)
         self._reply(502, {})
     do_POST = do_DELETE = do_CONNECT = do_GET
-api = ThreadingHTTPServer(("127.0.0.1", 0), Api); px = ThreadingHTTPServer(("127.0.0.1", 0), Px); px.seen, px.auth = [], []
+api = ThreadingHTTPServer(("127.0.0.1", 0), Api); px = ThreadingHTTPServer(("127.0.0.1", 0), Px); px.seen, px.auth, api.hits = [], [], []
 for s in (api, px): threading.Thread(target=s.serve_forever, daemon=True).start()
 port = api.server_address[1]
 tmp = tempfile.mkdtemp(prefix="kxcred-")
@@ -101,6 +102,27 @@ for url in AMBIGUOUS:
 run(["config", "set", "endpoint", f"http://LOCALHOST:{port}"])
 for a in (["whoami", "--json"], ["ask", "q", "--json"]):
     run(a, env=dict(base, KX_TOKEN=TOKEN))
+# Refused settings files must fail closed: no request to any endpoint, non-zero exit.
+fail_open = []
+for kind in ("world-writable", "symlink", "bad-json"):
+    d = tempfile.mkdtemp(prefix="kxcred-cfg-")
+    atexit.register(shutil.rmtree, d, True)
+    env = dict(base, KX_CONFIG_DIR=d, KX_TOKEN=TOKEN)
+    good = json.dumps({"endpoint": f"http://127.0.0.1:{port}"})
+    target = os.path.join(d, "config.json")
+    if kind == "symlink":
+        real = os.path.join(d, "real.json")
+        open(real, "w").write(good); os.chmod(real, 0o600); os.symlink(real, target)
+    else:
+        open(target, "w").write(good if kind == "world-writable" else good[:-1])
+        os.chmod(target, 0o666 if kind == "world-writable" else 0o600)
+    for a, stdin in ((["ask", "q", "--json"], None), (["login", "--token-stdin"], TOKEN + "\n"),
+                     (["whoami", "--json"], None), (["logout", "--json"], None)):
+        before = len(api.hits) + len(px.seen)
+        r = run(a, env=env, stdin=stdin)
+        if r.returncode == 0 or len(api.hits) + len(px.seen) != before:
+            fail_open.append((kind, a))
+print("refused-settings runs that sent something or exited 0:", len(fail_open))
 print("proxy requests carrying credentials:", len(px.auth))
 errors = [t for a, t in out if "--json" in a and '"ok": false' in t]
 print("--json error objects checked:", len(errors))
@@ -111,4 +133,4 @@ for a, c in leaks[:10]:
     print("  LEAK", c, "in", a)
 masked = sum("***@" in t for _, t in out)
 print("outputs showing the masked form:", masked)
-sys.exit(1 if leaks or proxied or px.auth or not masked else 0)
+sys.exit(1 if leaks or proxied or px.auth or fail_open or not masked else 0)

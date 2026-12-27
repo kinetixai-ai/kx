@@ -47,14 +47,6 @@ def test_crash_does_not_leak_the_token(tmp_path):
 
 # ── 6. loopback means loopback ────────────────────────────────────────────
 
-@pytest.mark.parametrize("host,ok", [
-    ("localhost", True), ("LOCALHOST", True), ("127.0.0.1", True), ("127.9.9.9", True), ("::1", True),
-    ("127.attacker.com", False), ("localhost.evil.example", False), ("10.0.0.1", False), ("", False), (None, False),
-])
-def test_is_loopback_host(host, ok):
-    assert api.is_loopback_host(host) is ok
-
-
 def test_lookalike_hosts_are_not_local():
     assert not ollama.is_local("http://127.attacker.com:11434")
     assert not ollama.is_local("http://localhost.evil.example")

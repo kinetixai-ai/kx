@@ -18,7 +18,9 @@ from urllib.parse import urlsplit
 
 import httpx
 
-_NUMERIC_HOST = re.compile(r"^[0-9a-fA-FxX.]+$")
+# Hosts an IPv4 resolver would read as a number: dotted parts that are all decimal
+# digits or 0x-hex (127.1, 0x7f.0.0.1, 127.000.000.001). Names like cafe.de are not.
+_NUMERIC_HOST = re.compile(r"^(?:0x[0-9a-f]*|[0-9]+)(?:\.(?:0x[0-9a-f]*|[0-9]+))*\.?$", re.IGNORECASE)
 
 
 def _parsed_host(url: str) -> str | None:
@@ -61,7 +63,7 @@ def problem(url, userinfo: bool = False) -> str | None:
         return "it has no host"
     if raw.endswith("."):
         return "its host ends with a dot"
-    if _NUMERIC_HOST.match(raw) and not raw.startswith("[") :
+    if _NUMERIC_HOST.match(raw):
         try:
             canonical = str(ipaddress.IPv4Address(raw))
         except ValueError:

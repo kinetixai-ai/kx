@@ -75,6 +75,11 @@
   refused for a loopback Ollama. If a configured endpoint (settings file or
   `KINETIXAI_ENDPOINT`) is refused, commands that send the token or a question
   stop with an error instead of falling back to https://kinetixai.ai.
+  The same applies when the whole settings file is refused (another owner,
+  writable by everyone, a symbolic link, invalid JSON): `ask`, `login`,
+  `whoami` and `logout` exit 2 and send nothing, unless `--endpoint` or a
+  valid `KINETIXAI_ENDPOINT` is given. API calls never follow redirects (the
+  request carries the token and maybe the question), for any endpoint.
 - API errors whose body is not a JSON object are clean errors; a failed query
   embedding adds a note that keyword search was used; warnings name "kx's
   settings file (config.json)" rather than its full path.

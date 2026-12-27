@@ -1,7 +1,6 @@
 """Client for the KinetixAI API (ask, whoami, token self-revoke)."""
 from __future__ import annotations
 
-import ipaddress
 from urllib.parse import urlparse
 
 import httpx
@@ -11,17 +10,6 @@ class ApiError(Exception):
     def __init__(self, message: str, status: int | None = None):
         super().__init__(message)
         self.status = status
-
-
-def is_loopback_host(host: str | None) -> bool:
-    """Exactly 'localhost' or a loopback IP (127.0.0.0/8, ::1). Not '127.evil.com'."""
-    host = (host or "").lower().rstrip(".")
-    if host == "localhost":
-        return True
-    try:
-        return ipaddress.ip_address(host).is_loopback
-    except ValueError:
-        return False
 
 
 def _loopback(url: str) -> bool:
@@ -61,7 +49,9 @@ class KinetixApi:
 
     def _call(self, method: str, path: str, **kwargs) -> dict:
         try:
-            r = self.client.request(method, f"{self.endpoint}{path}", headers=self._headers(), **kwargs)
+            # Never follow a redirect: the request carries the token and maybe the question.
+            r = self.client.request(method, f"{self.endpoint}{path}", headers=self._headers(),
+                                    follow_redirects=False, **kwargs)
         except httpx.TimeoutException:
             raise ApiError(f"{self.shown} timed out. Try again in a moment.")
         except (httpx.InvalidURL, httpx.UnsupportedProtocol, ValueError):
@@ -69,10 +59,10 @@ class KinetixApi:
         except httpx.HTTPError as exc:
             raise ApiError(f"could not reach {self.shown} ({exc.__class__.__name__}).")
         if 300 <= r.status_code < 400:
-            # Redirects are not followed for loopback endpoints (the token and the
-            # question must not leave the machine); elsewhere httpx followed them.
-            raise ApiError(f"{self.shown} answered with a redirect (HTTP {r.status_code}); kx did not follow it. "
-                           "Set the endpoint to the final address with `kx config set endpoint`.", r.status_code)
+            # Redirects are never followed for API calls (they carry the token and maybe the question).
+            raise ApiError(f"{self.shown} answered with a redirect (HTTP {r.status_code}); kx did not follow it "
+                           "and nothing was re-sent. Set the endpoint to the final address with "
+                           "`kx config set endpoint`.", r.status_code)
         if r.status_code == 404:
             raise ApiError(
                 "the KinetixAI API is not available at this endpoint. "

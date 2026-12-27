@@ -68,7 +68,8 @@ def mock_http(monkeypatch):
             seen_direct.append(direct)
             h = {"User-Agent": net.UA}
             h.update(headers or {})
-            return httpx.Client(transport=httpx.MockTransport(wrapped), headers=h)
+            # same redirect policy as net.client(): a real client follows redirects unless direct
+            return httpx.Client(transport=httpx.MockTransport(wrapped), headers=h, follow_redirects=not direct)
         monkeypatch.setattr(net, "client", factory)
         install.direct = seen_direct  # direct= flag of each client kx asked for
         return seen

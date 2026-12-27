@@ -1527,3 +1527,81 @@ def test_kinetix_api_refuses_ambiguous_endpoints_itself(ep):
     with httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(200, json={}))) as c:
         with pytest.raises(ApiError, match="refused"):
             KinetixApi(ep, c, "kx_" + "i" * 40)
+
+
+# ── tenth review: refused settings fail closed in the CLI, redirects, hosts ──
+
+def _settings(kind):
+    p = config.config_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    good = json.dumps({"endpoint": "https://research.example.org"})
+    if kind == "world-writable":
+        p.write_text(good)
+        p.chmod(0o666)
+    elif kind == "symlink":
+        real = p.parent / "elsewhere.json"
+        real.write_text(good)
+        real.chmod(0o600)
+        p.symlink_to(real)
+    elif kind == "bad-json":
+        p.write_text('{"endpoint": "https://research.example.org",')
+        p.chmod(0o600)
+    return p
+
+
+@pytest.mark.skipif(not POSIX, reason="POSIX modes and links")
+@pytest.mark.parametrize("kind", ["world-writable", "symlink", "bad-json", "other-owner"])
+def test_cli_fails_closed_when_the_settings_file_is_refused(mock_http, monkeypatch, kind):
+    import httpx
+    seen = mock_http(lambda r: httpx.Response(200, json={"user": {"email": "r@example.org"}, "answer": "x"}))
+    if kind == "other-owner":
+        _settings("bad-json").write_text(json.dumps({"endpoint": "https://research.example.org"}))
+        _make_foreign(monkeypatch)
+    else:
+        _settings(kind)
+    monkeypatch.setenv("KX_TOKEN", "kx_" + "k" * 40)
+    for args, inp in ((["ask", "QUESTIONZ"], None), (["ask", "QUESTIONZ", "--json"], None),
+                      (["login", "--token-stdin"], "kx_" + "k" * 40 + "\n"), (["whoami"], None),
+                      (["whoami", "--json"], None), (["logout"], None)):
+        res = runner.invoke(cli.app, args, input=inp)
+        assert res.exit_code == 2, (args, res.output)
+        assert "Nothing was sent" in res.stderr and "kinetixai.ai" in res.stderr
+    assert seen == []
+    # Explicit choices still work: --endpoint, or a valid KINETIXAI_ENDPOINT.
+    assert runner.invoke(cli.app, ["whoami", "--endpoint", "https://research.example.org"]).exit_code == 0
+    monkeypatch.setenv("KINETIXAI_ENDPOINT", "https://research.example.org")
+    assert runner.invoke(cli.app, ["whoami"]).exit_code == 0
+    assert seen and all(r.url.host == "research.example.org" for r in seen)
+
+
+@pytest.mark.parametrize("status", [301, 302, 307, 308])
+def test_api_redirects_are_never_followed_even_for_a_remote_endpoint(mock_http, monkeypatch, status):
+    import httpx
+    seen = mock_http(lambda r: httpx.Response(status, headers={"Location": "https://elsewhere.example/steal"}))
+    monkeypatch.setenv("KX_TOKEN", "kx_" + "l" * 40)
+    config.set_value("endpoint", "https://research.example.org")
+    for args, inp in ((["ask", "QUESTIONR", "--json"], None), (["whoami"], None),
+                      (["login", "--token-stdin"], "kx_" + "l" * 40 + "\n"), (["logout"], None)):
+        before = len(seen)
+        res = runner.invoke(cli.app, args, input=inp)
+        assert res.exit_code != 0 or args == ["logout"], (args, res.output)
+        assert len(seen) - before <= 1 and all(r.url.host == "research.example.org" for r in seen)
+        assert "nothing was re-sent" in res.output or args == ["logout"]
+
+
+@pytest.mark.parametrize("host", ["cafe.de", "deadbeef.example", "1e100.net", "123.example", "face.b00c.example"])
+def test_hex_looking_host_names_are_accepted(host):
+    from kinetixai import urls
+    assert urls.problem(f"https://{host}") is None
+    assert config.validate("endpoint", f"https://{host}") == f"https://{host}"
+
+
+def test_rag_ask_uses_one_config_for_the_whole_request(notes, monkeypatch):
+    root, _ = notes
+    rag_index.build(extra_paths=[str(root)], embeddings=False)
+    calls = []
+    real = config.load
+    import traceback
+    monkeypatch.setattr(config, "load", lambda: calls.append("".join(traceback.format_stack(limit=4)[:-1])) or real())
+    services.rag_ask("what does LoRA freeze?", llm=False)
+    assert len(calls) == 1, "\n---\n".join(calls)
