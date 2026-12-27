@@ -138,9 +138,11 @@
   answers, 1 MiB for doctor probes, 64 MiB for Ollama. The cap counts DECODED
   bytes: kx asks only for gzip or deflate, decodes them itself in bounded
   steps (a small compressed "bomb" stops at the cap) and refuses any other
-  content encoding. API calls also have a 300 s total deadline, doctor probes
-  20 s, the Ollama model list 10 s (and 1 MiB), Ollama embeddings 600 s per
-  batch and 60 s for the question. The deadline bounds every socket
+  content encoding. API calls also have a 300 s total deadline; doctor has
+  20 s per probe (six probes, so about 2 minutes at worst behind a slow
+  proxy); the Ollama model list 10 s (and 1 MiB); Ollama embeddings 600 s
+  per batch request (a large index has several batches) and 60 s for the
+  question; written answers 300 s. The deadline bounds every socket
   operation (connect, a proxy's CONNECT reply, TLS, headers, body), so a
   server or proxy that dribbles its answer one line at a time stops at the
   deadline; it applies to each attempt and each redirect hop, and running
@@ -167,8 +169,18 @@
   is refused, without blocking) and copies its mode from the same open
   handle, never through a link.
 - A URL with an '@' after the host (https://u:1234/x@127.0.0.1 goes to host
-  'u', port 1234) is refused for the endpoint and Ollama before anything is
-  sent; '@' is only allowed in the user info part, where that is allowed.
+  'u', port 1234), or a percent-encoded '@' (%40) anywhere, is refused for
+  the endpoint and Ollama before anything is sent; '@' is only allowed in
+  the user info part, where that is allowed. A refused endpoint stops kx
+  (the default is a remote server that would get the token); a refused
+  OLLAMA_HOST or ollama_url warns and uses the local default
+  (localhost:11434), so text still stays on this machine.
+- `ollama_model` and `embed_model` must be Ollama model names (letters,
+  digits and . _ : / -, at most 200 characters, no '@').
+- `kx rag status` checks the index file itself; it cannot tell offline that
+  all stored vectors have a dimension the current embed model does not
+  produce. That is found at question time: kx falls back to keyword search
+  and says the index needs a rebuild.
 - Stored embeddings that are empty, all zeros or hold NaN/Infinity, and
   passages whose stored hash does not match their text, make the index
   "damaged"; such query or new embeddings are not used (keyword search,

@@ -255,9 +255,15 @@ def validate(key: str, value):
             raise ValueError(f"{key} must be a plain http(s) URL like https://kinetixai.ai; the value given "
                              f"({describe(value)}) is refused: {why}.")
         return value.rstrip("/")
+    if key in ("ollama_model", "embed_model") and not _MODEL_NAME.fullmatch(value):
+        raise ValueError(f"{key} must be an Ollama model name (letters, digits and . _ : / -, at most 200 "
+                         "characters, no '@').")
     if key == "token_store" and value not in TOKEN_STORES:
         raise ValueError("token_store must be auto or file.")
     return value
+
+
+_MODEL_NAME = re.compile(r"[A-Za-z0-9._:/-]{1,200}")
 
 
 def config_dir() -> Path:

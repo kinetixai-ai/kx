@@ -57,6 +57,9 @@ def problem(url, userinfo: bool = False) -> str | None:
         return "it is not a valid URL"
     if parts.scheme not in ("http", "https"):  # urlsplit lowercases, so HTTP:// is fine
         return "it is not an http(s) URL"
+    if "%40" in url:
+        # a percent-encoded '@' (%40) can disguise user info or a host in the same way
+        return "it contains a percent-encoded '@' (%40)"
     if "@" in url and "@" not in parts.netloc:
         # https://u:1234/SECRET@127.0.0.1 goes to host 'u', port 1234, but reads as
         # 127.0.0.1: an '@' is only ever allowed in the user info part

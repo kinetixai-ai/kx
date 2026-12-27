@@ -645,3 +645,32 @@ def test_logout_with_kx_token_says_which_token_was_revoked(mock_http, monkeypatc
     assert "KX_TOKEN is still set" in res.stderr
     out = json.loads(runner.invoke(cli.app, ["logout", "--json"]).stdout)
     assert out["revoked_token"] == "KX_TOKEN"
+
+
+@pytest.mark.parametrize("value", ["http://127.0.0.1:9/u:SECRET%40evil.example", "http://127.0.0.1:9/a%40b",
+                                   "https://h.example/x%40y", "http://localhost:11434/%40"])
+def test_a_percent_encoded_at_is_refused_like_a_literal_one(value, mock_http, monkeypatch):
+    from kinetixai import urls
+    assert "%40" in (urls.problem(value) or "") and urls.problem(value, userinfo=True)
+    assert runner.invoke(cli.app, ["config", "set", "endpoint", value]).exit_code != 0
+    assert "SECRET" not in config.load()["endpoint"]
+    seen = mock_http(lambda r: httpx.Response(200, json={"user": {"email": "x@example.org"}}))
+    res = runner.invoke(cli.app, ["login", "--endpoint", value, "--token-stdin"], input="kx_" + "p" * 40 + "\n")
+    assert res.exit_code != 0 and seen == []
+    monkeypatch.setenv("KINETIXAI_ENDPOINT", value)
+    assert runner.invoke(cli.app, ["whoami"]).exit_code != 0 and seen == []
+
+
+def test_a_refused_ollama_host_falls_back_to_the_local_default(monkeypatch):
+    monkeypatch.setenv("OLLAMA_HOST", "http://h%40x.example:11434")
+    assert config.load()["ollama_url"] == config.DEFAULTS["ollama_url"]
+
+
+@pytest.mark.parametrize("bad", ["localhost:8080/a@b", "m@x", "a b", "x" * 201, ""])
+def test_model_names_are_validated(bad):
+    for key in ("ollama_model", "embed_model"):
+        res = runner.invoke(cli.app, ["config", "set", key, bad])
+        assert res.exit_code != 0, (key, bad)
+    for good in ("llama3.1", "nomic-embed-text:latest", "hf.co/org/model:Q4_K_M"):
+        assert runner.invoke(cli.app, ["config", "set", "ollama_model", good]).exit_code == 0
+        assert config.load()["ollama_model"] == good
