@@ -1183,17 +1183,32 @@ def test_malformed_ollama_answers_are_source_errors(fn, body):
                 ollama.embed("http://localhost:1", "m", ["one text"], c)
 
 
-def test_malformed_query_embedding_falls_back_to_keyword_search(notes, monkeypatch):
+@pytest.mark.parametrize("url, local", [("http://gpu.example:11434", False), ("http://localhost:11434", True)])
+def test_malformed_query_embedding_falls_back_and_reports_what_was_sent(notes, monkeypatch, url, local):
+    """The real embed()/_vectors path: a bad embedding falls back to keyword search, and
+    `local` tells the truth: the question was sent to the configured Ollama."""
     import httpx
     from kinetixai.rag import ollama
     root, _ = notes
     sent: list = []
+    real_embed = ollama.embed
     _fake_remote_ollama(monkeypatch, sent)
-    rag_index.build(extra_paths=[str(root)])                         # vectors stored
-    monkeypatch.setattr(ollama, "embed", lambda *a, **k: (_ for _ in ()).throw(
-        __import__("kinetixai").net.SourceError("Ollama", "bad shape")))
-    passages, mode = rag_index.retrieve("what does LoRA freeze?", 2)
-    assert passages and mode == "bm25"
+    config.set_value("ollama_url", url)
+    rag_index.build(extra_paths=[str(root)])                         # vectors stored (fake embed)
+    monkeypatch.setattr(ollama, "embed", real_embed)                 # the real embed()/_vectors from here
+    monkeypatch.setattr(ollama, "models", lambda u, client=None, why=None: ["nomic-embed-text:latest"])
+    seen = []
+
+    def bad(request):
+        seen.append(str(request.url))
+        return httpx.Response(200, json={"embeddings": []})          # malformed: no vector
+    monkeypatch.setattr(ollama, "client", lambda u, timeout: httpx.Client(transport=httpx.MockTransport(bad)))
+    res = services.rag_ask("what does LoRA freeze?", k=2, llm=False)
+    assert res["passages"] and res["retrieval"] == "bm25" and seen          # it was sent
+    assert res["local"] is local and res["sent_to_ollama"] == ["query embedding"]
+    out = runner.invoke(cli.app, ["rag", "ask", "what does LoRA freeze?", "--no-llm"]).stdout
+    if not local:
+        assert "nothing was sent anywhere" not in out and "was sent to the Ollama server" in out
 
 
 # ── black-box QA: query-string secrets, Ollama redirect note ─────────────
@@ -1249,3 +1264,74 @@ def test_rag_ask_says_when_ollama_redirected(notes, monkeypatch, servers, tags_o
     finally:
         red.shutdown()
         red.server_close()
+
+
+# ── eighth review: scheme-less credentials, '@' in passwords, backstop scope ──
+
+SCHEMELESS = ["u:SLCANARY1@host", "u:SLCANARY2@host x", "https://u:p@SLCANARY3@h.example.org", "TOKSLCANARY4@h x"]
+
+
+@pytest.mark.parametrize("key", ["endpoint", "ollama_url"])
+@pytest.mark.parametrize("value", SCHEMELESS)
+def test_rejected_values_are_never_echoed(key, value):
+    canary = next(w for w in ("SLCANARY1", "SLCANARY2", "SLCANARY3", "SLCANARY4") if w in value)
+    for args in (["config", "set", key, value], ["config", "set", key, value, "--json"]):
+        res = runner.invoke(cli.app, args)
+        assert canary not in res.stdout + res.stderr, (args, res.stdout + res.stderr)
+
+
+def test_at_in_password_is_masked_whole():
+    url = "https://u:p@SLCANARY5@h.example.org"
+    assert "SLCANARY5" not in config.redact_url(url) and "SLCANARY5" not in config.mask(url)
+    assert "SLCANARY5" not in config.describe(url)
+    config.set_value("endpoint", url)
+    for args in (["config", "show"], ["config", "show", "--json"], ["config", "get", "endpoint", "--json"],
+                 ["doctor", "--offline", "--json"]):
+        res = runner.invoke(cli.app, args)
+        assert "SLCANARY5" not in res.stdout + res.stderr and "p@" not in res.stdout
+
+
+def test_invalid_env_and_stored_values_are_never_echoed(monkeypatch, capsys):
+    p = config.config_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps({"ollama_url": "u:SLCANARY6@host x", "endpoint": "bob:SLCANARY7@h y"}))
+    p.chmod(0o600) if POSIX else None
+    monkeypatch.setenv("OLLAMA_HOST", "u:SLCANARY8@host x")
+    monkeypatch.setenv("KINETIXAI_ENDPOINT", "carol:SLCANARY9@h z")
+    config.load()
+    out = [capsys.readouterr().err]
+    for args in (["config", "show", "--json"], ["doctor", "--offline", "--json"], ["whoami", "--json"]):
+        res = runner.invoke(cli.app, args)
+        out.append(res.stdout + res.stderr)
+    text = "\n".join(out)
+    assert "the value given" in text
+    assert not [c for c in ("SLCANARY6", "SLCANARY7", "SLCANARY8", "SLCANARY9") if c in text]
+
+
+def test_backstop_leaves_ordinary_text_alone(capsys):
+    from kinetixai import output
+    bib = ("@article{vaswani2017,\n  title={Attention Is All You Need},\n  author={Vaswani, A.},\n"
+           "  url={https://arxiv.org/abs/1706.03762?v=1#sec},\n  note={contact a.b@example.org}\n}")
+    data = {"bibtex": bib, "abstract": "Mail x@y.org; see https://github.com/a/b and //x@y.",
+            "apa": "Vaswani (2017). https://doi.org/10.48550/arXiv.1706.03762"}
+    assert output._no_userinfo(data) == data
+    output.emit_json(data)
+    assert json.loads(capsys.readouterr().out) == data
+
+
+def test_cite_json_output_is_unchanged_by_the_backstop(monkeypatch):
+    from kinetixai import output
+    assert runner.invoke(cli.app, ["library", "add", "--from-file",
+                                   str(Path(__file__).parent / "fixtures" / "papers.json")]).exit_code == 0
+    seen = []
+    real = output._no_userinfo
+    monkeypatch.setattr(output, "_no_userinfo", lambda d: seen.append(d) or real(d))
+    res = runner.invoke(cli.app, ["cite", "arxiv:1706.03762", "--json"])
+    assert res.exit_code == 0 and seen and real(seen[0]) == seen[0] and "@" in json.dumps(seen[0])
+
+
+def test_mask_handles_scheme_less_and_multi_at_userinfo():
+    assert config.mask("u:SLMASK1@host") == "***@host"
+    assert config.mask("see u:SLMASK2@h.example.org now") == "see ***@h.example.org now"
+    assert config.mask("http://U:P@SLMASK3@127.0.0.1:1/x") == "http://***@127.0.0.1:1/x"
+    assert config.mask("contact a.b@example.org") == "contact a.b@example.org"   # e-mail untouched

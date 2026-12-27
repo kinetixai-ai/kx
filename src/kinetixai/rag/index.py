@@ -341,7 +341,7 @@ def ollama_allowed(cfg: dict, confined: bool) -> bool:
 
 
 def retrieve(question: str, k: int = 5, idx: dict | None = None, use_embeddings: bool = True,
-             confined: bool = False) -> tuple[list[dict], str]:
+             confined: bool = False, sent: list | None = None) -> tuple[list[dict], str]:
     """Top-k passages and the retrieval mode used ('bm25' or 'hybrid').
 
     confined=True (the MCP server): only passages _allowed() lets through,
@@ -383,6 +383,8 @@ def retrieve(question: str, k: int = 5, idx: dict | None = None, use_embeddings:
     if use_embeddings and idx.get("embed_model") and any(c.get("v") for c in chunks) and ollama_allowed(cfg, confined):
         installed = ollama.models(cfg["ollama_url"])
         if installed is not None and ollama.has_model(installed, idx["embed_model"]):
+            if sent is not None:
+                sent.append("query embedding")  # the question goes to Ollama, whatever comes back
             try:
                 with ollama.client(cfg["ollama_url"], httpx.Timeout(60.0, connect=5.0)) as cl:
                     q = ollama.embed(cfg["ollama_url"], idx["embed_model"], [question], cl)[0]
@@ -415,7 +417,8 @@ def ask(question: str, k: int = 5, llm: bool = True, model: str | None = None, c
     otherwise returns the passages themselves."""
     cfg = config.load()
     url = cfg["ollama_url"]
-    passages, mode = retrieve(question, k, confined=confined)
+    sent: list = []  # what went to Ollama: decides "local", not whether it worked
+    passages, mode = retrieve(question, k, confined=confined, sent=sent)
     shown = "Ollama" if confined else f"Ollama at {_redact(url)}"
     result = {
         "question": question,
@@ -430,8 +433,10 @@ def ask(question: str, k: int = 5, llm: bool = True, model: str | None = None, c
         result["ollama_url"] = _redact(url)
 
     def done(r: dict) -> dict:
-        # Only true when no text went to a non-local Ollama (query embedding or answer).
-        r["local"] = ollama.is_local(url) or (r["retrieval"] == "bm25" and r["model"] is None)
+        # True only when no text went to a non-local Ollama: a request that was sent
+        # counts even if it failed or came back malformed.
+        r["local"] = ollama.is_local(url) or not sent
+        r["sent_to_ollama"] = sorted(set(sent))
         return r
 
     if not passages:
@@ -461,6 +466,7 @@ def ask(question: str, k: int = 5, llm: bool = True, model: str | None = None, c
         {"role": "system", "content": SYSTEM},
         {"role": "user", "content": f"Passages:\n{context}\n\nQuestion: {question}"},
     ]
+    sent.append("question and passages")
     try:
         with ollama.client(url, httpx.Timeout(600.0, connect=5.0)) as cl:
             result["answer"] = ollama.chat(url, model, messages, cl) or None

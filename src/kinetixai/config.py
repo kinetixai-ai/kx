@@ -54,12 +54,38 @@ def refusal() -> str | None:
     return _refusal[-1] if _refusal else None
 
 
+# user:password (or a token) before a host, in a URL with a scheme ...
+_USERINFO_SCHEME = re.compile(r"(?P<pre>\b[a-zA-Z][a-zA-Z0-9+.\-]*://)[^\s/?#'\"<>]+@(?=[^\s@/?#'\"<>]+)")
+# ... or without one ("u:pw@host"): needs a ':' before the '@', so plain e-mail addresses are left alone
+_USERINFO_BARE = re.compile(r"(?<![^\s'\"(<\[{=,])[^\s/?#'\"<>@:]+:[^\s/?#'\"<>]+@(?=[A-Za-z0-9\[])")
+
+
 def mask(text: str) -> str:
-    """Hide anything between '//' and '@' (user:password) in free text, for
-    warnings that echo a value the user stored or exported."""
-    text = re.sub(r"(?<=//)[^/@\s]+@", "***@", str(text))
-    text = re.sub(r"\?[^\s'\"#]*", "?***", text)  # query strings can carry tokens
-    return re.sub(r"#[^\s'\"]*", "#***", text)       # and so can fragments
+    """Hide user:password (or a token in the user name) in URL-shaped tokens in
+    free text, with or without a scheme, up to the last '@' before the host
+    (urlsplit's rule, so a password with an unescaped '@' is hidden whole).
+    Other text, e-mail addresses and BibTeX '@entries' are left unchanged."""
+    text = _USERINFO_SCHEME.sub(lambda m: m.group("pre") + "***@", str(text))
+    return _USERINFO_BARE.sub("***@", text)
+
+
+def describe(value) -> str:
+    """A safe stand-in for a URL-like value the user gave that kx rejects:
+    everything before the last '@' of the authority, and any ?query or
+    #fragment, replaced by ***. Never the raw value."""
+    v = str(value).strip()
+    scheme, sep, rest = v.partition("://")
+    if not sep:
+        scheme, rest = "", v
+    cut = re.search(r"[?#]", rest)
+    if cut:
+        rest = rest[:cut.start()] + rest[cut.start()] + "***"
+    authority, slash, path = rest.partition("/")
+    if "@" in authority:
+        authority = "***@" + authority.rsplit("@", 1)[1]
+    elif "@" in path:  # unusual: treat anything with '@' as possibly secret
+        authority, slash, path = "***@" + rest.rsplit("@", 1)[1], "", ""
+    return (scheme + sep) + authority + slash + path
 
 
 def redact_url(url):
@@ -130,7 +156,7 @@ def validate(key: str, value):
     if key in URL_KEYS:
         if not valid_url(value):
             raise ValueError(f"{key} must be an http(s) URL like https://kinetixai.ai, with no ?query or #fragment "
-                             f"(they can hold secrets), not {mask(value)!r}.")
+                             f"(they can hold secrets); the value given ({describe(value)}) is not.")
         return value.rstrip("/")
     if key == "token_store" and value not in TOKEN_STORES:
         raise ValueError("token_store must be auto or file.")
@@ -197,14 +223,16 @@ def load() -> dict:
         if valid_url(env):
             cfg["endpoint"] = env.rstrip("/")
         else:
-            _warn(f"ignoring KINETIXAI_ENDPOINT={mask(env)!r}: not an http(s) URL.")
+            _warn(f"ignoring KINETIXAI_ENDPOINT: the value given ({describe(env)}) is not an http(s) URL "
+                  "without ?query or #fragment.")
     host = os.environ.get("OLLAMA_HOST")
     if host:
         url = normalise_ollama(host)
         if valid_url(url):
             cfg["ollama_url"] = url
         else:
-            _warn(f"ignoring OLLAMA_HOST={mask(host)!r}: not a host or URL.")
+            _warn(f"ignoring OLLAMA_HOST: the value given ({describe(url)}) is not a host or URL "
+                  "without ?query or #fragment.")
     return cfg
 
 

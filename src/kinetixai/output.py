@@ -24,7 +24,7 @@ def _no_userinfo(obj):
     name) inside any URL-like string is replaced by ***."""
     from .config import mask
     if isinstance(obj, str):
-        return mask(obj) if "@" in obj and "//" in obj else obj
+        return mask(obj) if "@" in obj else obj  # only URL-shaped tokens with user info change
     if isinstance(obj, dict):
         return {k: _no_userinfo(v) for k, v in obj.items()}
     if isinstance(obj, (list, tuple)):

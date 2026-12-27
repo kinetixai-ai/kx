@@ -60,6 +60,14 @@
   secrets; an old stored value like that is ignored with a warning that does
   not print it. When a local Ollama answers with a redirect, `rag_ask` says
   so in its note (nothing is followed).
+- A rejected URL setting or environment value is never echoed: messages say
+  "the value given" with a masked form (`***@host`, `?***`). Masking covers
+  scheme-less values (`u:pw@host`) and passwords containing `@` (hidden up to
+  the last `@` before the host). The `--json` backstop only changes URL-shaped
+  tokens with user info; BibTeX, abstracts and e-mail addresses are unchanged.
+- `kx rag ask` reports `local: false` (and the CLI no longer says nothing was
+  sent) whenever the question went to a non-local Ollama, even if the reply
+  was malformed or failed; `sent_to_ollama` lists what was sent.
 - Every `--json` output masks user:password (and a token used as the user
   name) in any URL; `login`/`logout`/`whoami --json` print the masked
   endpoint. Masked URLs show `***@host`.

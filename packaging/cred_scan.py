@@ -10,7 +10,7 @@ Fails if any canary appears in stdout or stderr, or the proxy sees a request.
 import json, os, subprocess, sys, tempfile, threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 kx = sys.argv[1:] or ["kx"]
-CANARIES = ["PWCANARY1", "USERTOKCANARY2", "PWCANARY3", "PWCANARY4", "PWCANARY5", "QSCANARY6", "QSCANARY7"]
+CANARIES = ["PWCANARY1", "USERTOKCANARY2", "PWCANARY3", "PWCANARY4", "PWCANARY5", "QSCANARY6", "QSCANARY7", "SLCANARY8", "SLCANARY9", "ATCANARY10", "ENVCANARY11", "ENVCANARY12", "STCANARY13", "STCANARY14"]
 TOKEN = "kx_" + "c" * 40
 class Api(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
@@ -61,6 +61,28 @@ for endpoint in (f"http://alice:PWCANARY1@127.0.0.1:{port}", f"http://USERTOKCAN
         run(["config", "show", *j], env=qenv); run(["doctor", "--offline", *j], env=qenv)
     for j in ([], ["--json"]):
         run(["config", "show", *j], env=env); run(["doctor", "--offline", *j], env=env)
+# Scheme-less credentials, '@' inside a password, invalid environment and stored values,
+# and the --json error objects they produce.
+for j in ([], ["--json"]):
+    for key in ("endpoint", "ollama_url"):
+        run(["config", "set", key, "u:SLCANARY8@host", *j])
+        run(["config", "set", key, "TOKSLCANARY9@h x", *j])
+    run(["config", "set", "endpoint", f"http://u:p@ATCANARY10@127.0.0.1:{port}", *j])
+    for a in (["config", "show"], ["whoami"], ["doctor", "--offline"]):
+        run([*a, *j])
+env = dict(base, OLLAMA_HOST="u:ENVCANARY11@host x", KINETIXAI_ENDPOINT="carol:ENVCANARY12@h z")
+for j in ([], ["--json"]):
+    for a in (["config", "show"], ["doctor", "--offline"], ["whoami"], ["rag", "status"]):
+        run([*a, *j], env=env)
+cfg_file = os.path.join(base["KX_CONFIG_DIR"], "config.json")
+with open(cfg_file, "w") as fh:
+    json.dump({"ollama_url": "u:STCANARY13@host x", "endpoint": "bob:STCANARY14@h y"}, fh)
+os.chmod(cfg_file, 0o600)
+for j in ([], ["--json"]):
+    for a in (["config", "show"], ["doctor", "--offline"], ["whoami"], ["config", "get", "endpoint"]):
+        run([*a, *j])
+errors = [t for a, t in out if "--json" in a and '"ok": false' in t]
+print("--json error objects checked:", len(errors))
 leaks = [(a, c) for a, t in out for c in CANARIES if c in t]
 proxied = [p for p in px.seen if str(port) in p]
 print(f"commands run: {len(out)}; canary leaks: {len(leaks)}; endpoint requests via proxy: {len(proxied)}")
