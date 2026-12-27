@@ -3,6 +3,7 @@ and errors that say which service failed and what to do about it."""
 from __future__ import annotations
 
 import time
+import zlib
 from email.utils import parsedate_to_datetime
 from typing import Any
 
@@ -28,37 +29,104 @@ class DeadlineExceeded(httpx.ReadTimeout):
     """A response took longer than its total deadline (timeouts are per read)."""
 
 
+class EncodingRefused(httpx.DecodingError):
+    """A response used a content encoding kx does not decode itself (br, zstd,
+    stacked encodings): refused rather than decoded without a size limit."""
+
+
+_DECODERS = {"gzip": 16 + zlib.MAX_WBITS, "x-gzip": 16 + zlib.MAX_WBITS, "deflate": zlib.MAX_WBITS}
+
+
 class _CappedStream(httpx.SyncByteStream):
-    def __init__(self, inner, request, max_bytes: int, deadline_at: float | None):
+    """Caps the DECODED size (and the raw size) of a response body, and a total
+    deadline. kx decodes gzip/deflate itself with zlib's max_length, so a small
+    compressed body cannot expand past max_bytes in memory or on disk."""
+
+    def __init__(self, inner, request, max_bytes: int, deadline_at: float | None, encoding: str | None):
         self.inner, self.request, self.max_bytes, self.deadline_at = inner, request, max_bytes, deadline_at
+        self.encoding = encoding
+
+    def _check_time(self):
+        if self.deadline_at is not None and time.monotonic() > self.deadline_at:
+            raise DeadlineExceeded("took too long in total", request=self.request)
+
+    def _too_large(self):
+        return ResponseTooLarge(f"larger than {self.max_bytes // MiB} MiB", request=self.request)
 
     def __iter__(self):
-        total = 0
+        raw = out = 0
+        d = None
+        if self.encoding:
+            wbits = _DECODERS[self.encoding]
+            d = zlib.decompressobj(wbits)
         for chunk in self.inner:
-            total += len(chunk)
-            if total > self.max_bytes:
-                raise ResponseTooLarge(f"larger than {self.max_bytes // MiB} MiB", request=self.request)
-            if self.deadline_at is not None and time.monotonic() > self.deadline_at:
-                raise DeadlineExceeded("took too long in total", request=self.request)
-            yield chunk
+            raw += len(chunk)
+            if raw > self.max_bytes:
+                raise self._too_large()
+            self._check_time()
+            if d is None:
+                out += len(chunk)
+                if out > self.max_bytes:
+                    raise self._too_large()
+                yield chunk
+                continue
+            data = chunk
+            while data:
+                try:
+                    piece = d.decompress(data, self.max_bytes - out + 1)
+                except zlib.error as exc:
+                    if self.encoding == "deflate" and out == 0 and raw == len(chunk):
+                        d = zlib.decompressobj(-zlib.MAX_WBITS)  # raw deflate without a zlib header
+                        piece = d.decompress(data, self.max_bytes - out + 1)
+                    else:
+                        raise httpx.DecodingError(f"bad {self.encoding} data ({exc})", request=self.request)
+                out += len(piece)
+                if out > self.max_bytes:
+                    raise self._too_large()
+                if piece:
+                    yield piece
+                data = d.unconsumed_tail
+        if d is not None:
+            piece = d.flush()
+            out += len(piece)
+            if out > self.max_bytes:
+                raise self._too_large()
+            if piece:
+                yield piece
 
     def close(self):
         self.inner.close()
 
 
 class CappedTransport(httpx.BaseTransport):
-    """Wraps a transport: every response body is cut off past max_bytes (raw,
-    before decompression), and past `deadline` seconds from the request."""
+    """Wraps a transport: asks for gzip/deflate or nothing, refuses any other
+    content encoding, decodes the body itself with a cap on the DECODED size
+    (and the raw size), and enforces a total deadline from the request until
+    the body is read (headers included, so an empty body is checked too). Each
+    redirect hop and retry is its own request with its own deadline."""
 
     def __init__(self, inner: httpx.BaseTransport, max_bytes: int, deadline: float | None):
         self.inner, self.max_bytes, self.deadline = inner, max_bytes, deadline
 
     def handle_request(self, request):
         start = time.monotonic()
+        request.headers["Accept-Encoding"] = "gzip, deflate"
         r = self.inner.handle_request(request)
         deadline_at = start + self.deadline if self.deadline else None
-        return httpx.Response(r.status_code, headers=r.headers, extensions=r.extensions, request=request,
-                              stream=_CappedStream(r.stream, request, self.max_bytes, deadline_at))
+        enc = (r.headers.get("content-encoding") or "").strip().lower()
+        if enc in ("", "identity"):
+            enc = None
+        elif enc not in _DECODERS:
+            r.close()
+            raise EncodingRefused(f"content encoding {enc!r} is not accepted", request=request)
+        if deadline_at is not None and time.monotonic() > deadline_at:
+            r.close()
+            raise DeadlineExceeded("took too long in total", request=request)
+        # kx decodes the body itself, so httpx must not decode it again.
+        headers = [(k, v) for k, v in r.headers.multi_items()
+                   if k.lower() not in ("content-encoding", "content-length")]
+        return httpx.Response(r.status_code, headers=headers, extensions=r.extensions, request=request,
+                              stream=_CappedStream(r.stream, request, self.max_bytes, deadline_at, enc))
 
     def close(self):
         self.inner.close()
@@ -164,6 +232,10 @@ def request(
                  else c.request(method, url, **kwargs))
         except ResponseTooLarge as exc:
             raise SourceError(source, f"the answer is {exc}; kx stopped reading it.")
+        except EncodingRefused as exc:
+            raise SourceError(source, f"sent an answer kx will not decode ({exc}).")
+        except DeadlineExceeded:  # a total deadline is not retried
+            raise SourceError(source, "timed out (took too long in total).")
         except httpx.TimeoutException:
             if attempt < retries:
                 attempt += 1

@@ -31,6 +31,7 @@ import json
 import logging
 import os
 import shutil
+import stat
 import sys
 from pathlib import Path
 
@@ -451,21 +452,27 @@ def default_config_file(client: str) -> Path | None:
 MAX_CLIENT_CONFIG_BYTES = 4 * 1024 * 1024
 
 
-def _read_bounded(path: Path) -> str:
+def _read_bounded(path: Path) -> tuple[str, int]:
     """Read a client config through one handle without following a link, at
-    most MAX_CLIENT_CONFIG_BYTES (no stat-then-read race)."""
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    most MAX_CLIENT_CONFIG_BYTES (no stat-then-read race). Only a regular file
+    is read (a FIFO would block). Returns the text and the file's own mode bits."""
+    # O_NONBLOCK: opening a FIFO would otherwise wait for a writer (no effect on a regular file)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
         fd = os.open(path, flags)
     except OSError as exc:
         raise ConfigWriteError(f"{path} could not be opened ({exc.strerror}); left it unchanged.")
+    st = os.fstat(fd)
+    if not stat.S_ISREG(st.st_mode):  # a FIFO or device would block or never end
+        os.close(fd)
+        raise ConfigWriteError(f"{path} is not a regular file; left it unchanged.")
     with os.fdopen(fd, "rb") as fh:
         data = fh.read(MAX_CLIENT_CONFIG_BYTES + 1)
     if len(data) > MAX_CLIENT_CONFIG_BYTES:
         raise ConfigWriteError(f"{path} is larger than {MAX_CLIENT_CONFIG_BYTES // (1024 * 1024)} MiB; "
                                "left it unchanged. Paste the snippet by hand.")
     try:
-        return data.decode("utf-8")
+        return data.decode("utf-8"), stat.S_IMODE(st.st_mode)
     except UnicodeDecodeError:
         raise ConfigWriteError(f"{path} is not UTF-8 text; left it unchanged.")
 
@@ -505,10 +512,11 @@ def write_config(client: str, file: Path | str | None = None, cmd: str | None = 
     existed = path.exists()
     data: dict = {}
     original = ""
+    mode = 0o600
     if existed:
         if not path.is_file():
             raise ConfigWriteError(f"{path} is not a file.")
-        original = _read_bounded(path)
+        original, mode = _read_bounded(path)
         if original.strip():
             try:
                 data = json.loads(original)
@@ -533,7 +541,8 @@ def write_config(client: str, file: Path | str | None = None, cmd: str | None = 
         tmp = path.with_name(path.name + ".tmp")
         _write_new(tmp, (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
         if existed:
-            shutil.copymode(path, tmp)  # the client's own mode, set before the file is visible
+            # the client's own mode, read through the same handle as its text (never through a link)
+            os.chmod(tmp, mode)
         os.replace(tmp, path)
     return {"client": client, "file": str(path), "created": not existed, "changed": changed,
             "backup": str(backup) if backup else None, "servers": sorted(servers), "entry": merged}

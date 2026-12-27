@@ -92,6 +92,49 @@ def _write_file(data: dict) -> None:
     config.write_text_atomic(creds_path(), json.dumps(data, indent=2), private=True)
 
 
+class StoreError(ApiError):
+    """The keyring or the token file could not be read or changed."""
+
+
+def load_stored(endpoint: str) -> tuple[str | None, str | None]:
+    """(token, where) from the keyring or the file, ignoring KX_TOKEN, for logout.
+    Unlike load(), keyring errors are raised (StoreError), not swallowed."""
+    endpoint = endpoint.rstrip("/")
+    kr = _keyring(any_store=True)
+    if kr is not None:
+        try:
+            tok = kr.get_password(SERVICE, endpoint)
+        except Exception as exc:  # noqa: BLE001 - any keyring backend error
+            raise StoreError(f"the keyring could not be read ({exc.__class__.__name__})")
+        if tok:
+            return tok, "keyring"
+    tok = _read_file().get(endpoint)  # CredentialsRefused if the file is refused
+    return (tok, "file") if tok else (None, None)
+
+
+def remove_stored(endpoint: str, where: str) -> None:
+    """Remove the stored token; raise StoreError if it could not be removed."""
+    endpoint = endpoint.rstrip("/")
+    if where == "keyring":
+        kr = _keyring(any_store=True)
+        try:
+            kr.delete_password(SERVICE, endpoint)
+        except Exception as exc:  # noqa: BLE001
+            raise StoreError(f"the keyring entry could not be removed ({exc.__class__.__name__})")
+        # a copy in the file (from an older kx) goes too
+    try:
+        data = _read_file()
+        if endpoint in data:
+            del data[endpoint]
+            _write_file(data)
+    except CredentialsRefused as exc:
+        if where == "keyring":
+            raise StoreError(f"it was removed from the keyring, but {str(exc).split('. kx will')[0]}")
+        raise
+    except OSError as exc:
+        raise StoreError(f"the token file could not be updated ({exc.strerror or exc.__class__.__name__})")
+
+
 def check_store() -> None:
     """Raise CredentialsRefused now if the token file is refused. Checked whatever
     the backend: saving to the keyring also removes the token from the file."""

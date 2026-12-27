@@ -71,58 +71,67 @@ _HOST_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ012
 MAX_MASK_TOKEN = 64 * 1024
 
 
-def _real_host(h: str) -> bool:
-    """A host that cannot hold a password: a dotted name, an IP (v4 or [v6]) or
-    localhost, with an optional numeric port."""
+_IPV6_CHARS = frozenset("0123456789abcdefABCDEF:.")
+
+
+def _plain_host(h: str) -> bool:
+    """A host that cannot hold user info: a dotted name, an IPv4 address,
+    [IPv6] or localhost, WITHOUT a port (a ':digits' could be a password)."""
     if h.startswith("["):
-        return h.endswith("]") or "]:" in h and h.rsplit(":", 1)[1].isdigit()
-    if h.count(":") == 1:
-        h, port = h.split(":")
-        if not port.isdigit():
-            return False
-    elif ":" in h:
+        return h.endswith("]") and ":" in h and set(h[1:-1]) <= _IPV6_CHARS
+    if ":" in h or "@" in h:
         return False
     if h == "localhost":
         return True
-    return ("." in h and not h.startswith(".") and not h.endswith(".") and set(h) <= _HOST_CHARS)
+    return "." in h and not h.startswith(".") and not h.endswith(".") and set(h) <= _HOST_CHARS
+
+
+def _mask_bare(part: str) -> str:
+    """'u:pw@host' (no scheme): hide up to the last '@' when a ':' precedes it.
+    E-mail addresses (no ':') and BibTeX '@entries' are kept."""
+    at = part.rfind("@")
+    left = part[:at]
+    if at > 0 and ":" in left and not left.startswith("@"):
+        return "***" + part[at:]
+    return part
 
 
 def _mask_token(tok: str) -> str:
-    """The rule (see SECURITY.md):
-    - URL with a scheme (scheme://...): mask from after '://' to the LAST '@' in
-      the token, unless that '@' comes after a '/' which follows a real host
-      (https://medium.com/@user, http://host:8080/a?e=a@b.org stay as they are).
-    - user info before a scheme (u:pw@https://h): mask from the start of the
-      token to the last '@' before the scheme.
-    - bare user info (u:pw@host): mask up to the last '@' when a ':' comes before
-      it; plain e-mail addresses (a@b.org) and BibTeX '@entries' stay.
-    Limits: a password that contains whitespace, a quote, '<', '>', '|' or '`'
-    splits the token; an '@' in a query string of a URL without a path before it
-    (https://h?e=a@b) is masked too (over-masking, never under-masking)."""
+    """The rule (see SECURITY.md). It errs towards hiding too much:
+    - text before the first scheme ('scheme://') is treated as bare text: hidden
+      up to its last '@' when a ':' comes before that '@' (u:p/x@https://h);
+    - after the first '://', everything up to the LAST '@' in the token is
+      hidden, with one exception: the token has exactly one '://', the first
+      '/' after it ends a plain host without a port (dotted name, IPv4, [IPv6]
+      or localhost), and every '@' comes after that '/'. Then the '@' is in the
+      path or query (https://medium.com/@user, https://x.org/a?e=a@b.org) and
+      the token is kept.
+    Over-masking (kept short of the real host): host:port/...@..., nested URLs
+    in a query, a '?' before the first '/'. Not covered: a password containing
+    whitespace or one of the separators, and a token used as a user name
+    without ':' in text without a scheme (indistinguishable from an e-mail)."""
     if "@" not in tok:
         return tok
     if len(tok) > MAX_MASK_TOKEN:
-        return "***" if (":" in tok) else tok
+        return "***" if ":" in tok else tok
     i = tok.find("://")
-    if i > 0:
-        k = i
-        while k > 0 and tok[k - 1] in _SCHEME_CHARS:
-            k -= 1
-        if "@" in tok[:k]:                     # user info before the scheme
-            return "***" + tok[tok.rfind("@", 0, k):]
-        pre, rest = tok[:i + 3], tok[i + 3:]
-        at = rest.rfind("@")
-        if at < 0:
-            return tok
-        slash = rest.find("/")
-        if 0 <= slash < at and _real_host(rest[:slash]):
-            return tok
-        return pre + "***" + rest[at:]
-    at = tok.rfind("@")
-    left = tok[:at]
-    if at > 0 and ":" in left and not left.startswith("@"):
-        return "***" + tok[at:]
-    return tok
+    if i <= 0:
+        return _mask_bare(tok)
+    k = i
+    while k > 0 and tok[k - 1] in _SCHEME_CHARS:
+        k -= 1
+    prefix, url = tok[:k], tok[k:]
+    if "@" in prefix:
+        prefix = _mask_bare(prefix)
+    j = url.find("://")
+    pre, rest = url[:j + 3], url[j + 3:]
+    at = rest.rfind("@")
+    if at < 0:
+        return prefix + url
+    slash = rest.find("/")
+    if ("://" not in rest and 0 <= slash < rest.find("@") and _plain_host(rest[:slash])):
+        return prefix + url
+    return prefix + pre + "***" + rest[at:]
 
 
 def mask(text: str) -> str:
@@ -138,10 +147,14 @@ def mask(text: str) -> str:
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
 
 
+_BIDI = frozenset("\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069")
+
+
 def _printable(v: str) -> str:
-    """No terminal escape sequences or control characters from user values."""
+    """No terminal escape sequences, C0/C1 control characters or bidirectional
+    overrides from user values (they could disguise what is shown)."""
     v = _ANSI.sub("", v)
-    return "".join(c for c in v if c >= " " and c != "\x7f")
+    return "".join(c for c in v if c >= " " and not ("\x7f" <= c <= "\x9f") and c not in _BIDI)
 
 
 def describe(value) -> str:
@@ -192,6 +205,7 @@ def display(cfg: dict) -> dict:
 
 def _warn(msg: str) -> None:
     """One warning per message per process, on stderr (never stdout: MCP uses it)."""
+    msg = _printable(mask(msg))  # a backstop: values in warnings are already described
     if msg not in _warned:
         _warned.add(msg)
         print(f"warning: {msg}", file=sys.stderr)
@@ -205,7 +219,7 @@ def url_problem(key: str, value) -> str | None:
     if key == "ollama_url":
         why = urls.problem(value, userinfo=True)
         if not why and urls.has_userinfo(value) and urls.is_loopback(value):
-            why = "it contains user:password@, which is only allowed for a remote Ollama"
+            why = "it contains a user name or password (before an @), which is only allowed for a remote Ollama"
         return why
     return urls.problem(value)
 
@@ -338,7 +352,7 @@ def load() -> dict:
             _warn(f"ignoring OLLAMA_HOST: the value given ({describe(url)}) is refused: {why}.")
     from . import urls
     if urls.has_userinfo(cfg["ollama_url"]) and not cfg.get("allow_remote_ollama"):
-        _warn("ignoring ollama_url with user:password@: that is only used for a remote Ollama with "
+        _warn("ignoring ollama_url with a user name or password (before an @): that is only used for a remote Ollama with "
               "allow_remote_ollama true. Using the default.")
         cfg["ollama_url"] = DEFAULTS["ollama_url"]
     return cfg

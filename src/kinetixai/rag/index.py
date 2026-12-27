@@ -24,6 +24,8 @@ MAX_INDEX_BYTES = 256 * 1024 * 1024    # refuse to load (or write) a larger inde
 MAX_FILE_BYTES = 64 * 1024 * 1024      # skip larger files when indexing
 ANSWER_TIMEOUT = 120.0                 # seconds Ollama may go silent while answering
 ANSWER_DEADLINE = 300.0                # seconds in total for one written answer
+EMBED_BATCH_DEADLINE = 600.0           # seconds in total for one batch of document embeddings
+QUERY_EMBED_DEADLINE = 60.0            # seconds in total for the question's embedding
 MAX_CHUNKS = 50_000                    # stop adding passages beyond this (keeps the index under the cap)
 SYSTEM = (
     "You answer questions about research papers using only the numbered passages provided. "
@@ -351,7 +353,7 @@ def build(extra_paths: list[str] | None = None, embeddings: bool | None = None,
                 warnings.append(f"reused {reused} cached embedding(s) from the previous index "
                                 "(start clean with --forget-all-paths)")
             try:
-                with ollama.client(url, httpx.Timeout(300.0, connect=5.0)) as cl:
+                with ollama.client(url, httpx.Timeout(300.0, connect=5.0), deadline=EMBED_BATCH_DEADLINE) as cl:
                     for start in range(0, len(todo), EMBED_BATCH):
                         batch = todo[start:start + EMBED_BATCH]
                         vecs = ollama.embed(url, want, [c["text"] for c in batch], cl)
@@ -459,7 +461,7 @@ def retrieve(question: str, k: int = 5, idx: dict | None = None, use_embeddings:
             if sent is not None:
                 sent.append("query embedding")  # the question goes to Ollama, whatever comes back
             try:
-                with ollama.client(cfg["ollama_url"], httpx.Timeout(60.0, connect=5.0)) as cl:
+                with ollama.client(cfg["ollama_url"], httpx.Timeout(60.0, connect=5.0), deadline=QUERY_EMBED_DEADLINE) as cl:
                     q = ollama.embed(cfg["ollama_url"], idx["embed_model"], [question], cl)[0]
                 try:
                     n = math.sqrt(sum(x * x for x in q)) or 1.0

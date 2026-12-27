@@ -820,7 +820,7 @@ def test_endpoint_passwords_are_masked(mock_http, monkeypatch):
     # an endpoint with user:password@ is refused (httpx would send it as Basic auth instead of the token)
     config._warned.clear()
     res = runner.invoke(cli.app, ["doctor", "--json", "--offline"])
-    assert "user:password@" in res.stderr and "s3cret" not in res.stdout + res.stderr
+    assert "user name or password" in res.stderr and "s3cret" not in res.stdout + res.stderr
     assert json.loads(res.stdout)["endpoint"] == config.DEFAULTS["endpoint"]
     with httpx.Client(transport=httpx.MockTransport(lambda r: (_ for _ in ()).throw(httpx.ConnectError("x")))) as c:
         for e in ("http://alice:s3cret@kx.example.org", ep):
@@ -1109,7 +1109,7 @@ def test_account_commands_mask_the_endpoint_in_json(mock_http, monkeypatch):
         res = runner.invoke(cli.app, args, input=inp)
         outs.append(res.stdout + res.stderr)
     text = "\n".join(outs)
-    assert "PWCANARY9" not in text and "user:password@" in text   # refused, never used or printed
+    assert "PWCANARY9" not in text and "user name or password" in text   # refused, never used or printed
 
 
 def test_cred_scan_script_against_the_installed_kx():
@@ -1961,7 +1961,7 @@ def test_mask_hides_user_info_with_slashes_and_more(text):
     assert "MCANARY1" not in config.mask(text)
 
 
-@pytest.mark.parametrize("text", ["https://medium.com/@user/post", "https://x.org:8080/a/b?e=a@b.org",
+@pytest.mark.parametrize("text", ["https://medium.com/@user/post", "https://x.org/a/b?e=a@b.org",
                                   "https://github.com/a/b/commit/@x", "mail a.b@example.org", "@article{k,"])
 def test_mask_leaves_ordinary_urls_and_text_alone(text):
     assert config.mask(text) == text
@@ -2155,8 +2155,8 @@ def test_linear_mask_hides_these(text, canary):
     assert canary not in config.mask(text)
 
 
-@pytest.mark.parametrize("text", ["https://medium.com/@user/post", "http://x.org:8080/a?e=a@b.org",
-                                  "http://localhost:8080/a@b", "https://[::1]:8/x@y", "mail a.b@example.org",
+@pytest.mark.parametrize("text", ["https://medium.com/@user/post", "http://x.org/a?e=a@b.org",
+                                  "http://localhost/a@b", "https://[::1]/x@y", "mail a.b@example.org",
                                   "@article{k, url={https://arxiv.org/abs/1}}"])
 def test_linear_mask_keeps_these(text):
     assert config.mask(text) == text
@@ -2252,8 +2252,9 @@ def test_logout_reports_accurately_when_the_token_file_is_refused_after_revoking
     res = runner.invoke(cli.app, ["logout", "--json"])
     assert res.exit_code == 1 and seen and kr.store == {}
     out = json.loads(res.stdout)
-    assert out["ok"] is False and out["revoked"] is True and "revoked on the server" in out["error"]
-    assert "removed from the keyring" in out["error"] and "nothing was sent" not in out["error"]
+    text = " ".join(out["problems"])
+    assert out["ok"] is False and out["revoked"] is True and "removed from the keyring" in text
+    assert "token file" in text and "nothing was" not in text
 
 
 def _index_with(chunks, docs=None):
@@ -2322,3 +2323,25 @@ def test_library_export_never_writes_through_a_planted_tmp_link(tmp_path):
     res = runner.invoke(cli.app, ["library", "export", "--out", str(out), "--format", "json"])
     assert res.exit_code == 0, res.output
     assert victim.read_text() == "untouched" and "local:a" in out.read_text()
+
+
+
+@pytest.mark.parametrize("text, canary", [
+    ("a@b.org,https://u:F3CANARY@h", "F3CANARY"), ("https://p.example.org/r?u=https://u:F3CANARY@h", "F3CANARY"),
+    ("https://john.doe:1234/F3CANARY@h", "F3CANARY"), ("x.org:8080/F3CANARY@h:1", None),
+    ("https://[u:F3CANARY@h]/x", "F3CANARY"), ("https://[fe80::1:F3CANARY@h]/@x", "F3CANARY"),
+    ("https://u:F3CANARY@h.example/x@y", "F3CANARY"),
+])
+def test_mask_never_under_masks_these(text, canary):
+    out = config.mask(text)
+    assert canary is None or canary not in out
+
+
+def test_mask_keeps_at_signs_in_paths_of_plain_hosts():
+    for text in ("https://medium.com/@user", "http://[::1]/@user", "https://x.org/a?e=a@b.org"):
+        assert config.mask(text) == text
+
+
+@pytest.mark.parametrize("text", ["http://x.org:8080/a?e=a@b.org", "http://localhost:8080/a@b"])
+def test_mask_over_masks_host_port_paths_as_documented(text):
+    assert config.mask(text).startswith(text.split("://")[0] + "://***@")

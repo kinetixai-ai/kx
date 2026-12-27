@@ -29,11 +29,15 @@ What kx does to keep you safe:
 - Every URL kx itself prints (settings, endpoints, Ollama, doctor probes)
   goes through `redact_url`, which hides user info. `mask()` is a backstop on
   free text and every `--json` string: in a token with a scheme it hides
-  everything after '://' up to the last '@', unless that '@' follows a '/'
-  after a real host (dotted name, IP or localhost, optional port). It runs in
-  linear time. A rejected URL is shown as scheme, host and path with user
+  everything after the first '://' up to the last '@' (and user info before
+  the scheme), unless the token has one '://', a port-less host ended by '/',
+  and every '@' after that '/'. It errs towards over-masking (host:port paths
+  and nested URLs are hidden) and runs in linear time. A password that
+  contains whitespace or quotes is split and may partly show. A rejected URL is shown as scheme, host and path with user
   info, query and fragment replaced by `***`.
 - `kx mcp --config <client> --write` refuses a client config that is a
   symbolic link (it would replace the link with a file); pass `--file` with
   the real path. Its temporary file and `.bak` copy are created owner-only.
+- Response size caps count decoded bytes (gzip and deflate only; other
+  encodings are refused), so a compressed bomb stops at the cap.
 - Release files on GitHub come with `SHA256SUMS`.

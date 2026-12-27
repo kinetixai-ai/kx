@@ -355,53 +355,65 @@ def logout(
     endpoint: Optional[str] = typer.Option(None, "--endpoint"),
     json_out: bool = JSON,
 ) -> None:
-    """Revoke this machine's token and forget it."""
+    """Revoke this machine's token and forget it.
+
+    Exits 1, saying exactly what is left, whenever a token may still be valid
+    or still stored. With KX_TOKEN set, that token is revoked; a different
+    stored token is left alone (unset KX_TOKEN and run logout again)."""
     ep = _endpoint(endpoint)
-    token = auth.load(ep, any_store=True)  # the keyring too, whatever the settings say
+    env_token = (os.environ.get("KX_TOKEN") or "").strip() or None
+    problems: list[str] = []
+    notes: list[str] = []
+    if os.environ.get("KX_NO_KEYRING") == "1":
+        notes.append("KX_NO_KEYRING=1 is set, so the keyring was not checked.")
+    try:
+        stored, where = auth.load_stored(ep)
+    except (auth.StoreError, auth.CredentialsRefused) as exc:
+        stored, where = None, None
+        problems.append(f"{str(exc).split('. kx will')[0]}; nothing was revoked or removed")
+    token = env_token or stored
     revoked = False
-    failure = None
-    if token and not local:
+    if token and not local and not problems:
         try:
             with _client(ep) as client:
                 KinetixApi(ep, client, token).revoke_current()
             revoked = True
         except ApiError as exc:
-            if exc.status != 401:  # 401: the server no longer knows the token, so it is not valid there
-                failure = str(exc)
-    # The local copy is always removed (the user asked to log out); a failed revoke
-    # is still an error, because the token may remain valid on the server.
-    try:
-        removed = auth.delete(ep, any_store=True)
-    except auth.CredentialsRefused as exc:
-        # Report exactly what happened: the revoke may have been sent already.
-        state = ("the token was revoked on the server" if revoked else
-                 "the token was not revoked on the server (it may still be valid)" if token and not local else
-                 "nothing was sent to the server")
-        kr = "removed from the keyring" if getattr(exc, "keyring_removed", False) else "not in the keyring"
-        msg = f"{state}; it was {kr}; but {str(exc).split('. kx will')[0]}. Fix or remove that file."
-        if json_out:
-            output.emit_json({"ok": False, "error": msg, "endpoint": config.redact_url(ep), "revoked": revoked,
-                              "removed": getattr(exc, "keyring_removed", False)})
-        else:
-            output.err.print(f"error: {msg}", soft_wrap=True, markup=False)
-        raise typer.Exit(code=1)
-    if os.environ.get("KX_TOKEN"):
-        output.warn("KX_TOKEN is set in your environment; unset it too.")
-    if failure:
-        msg = (f"could not confirm the token was revoked on the server ({failure.rstrip('.')}); it may still be "
-               f"valid. The local copy was removed. Revoke it at {config.redact_url(ep)}/account/tokens/.")
-        if json_out:
-            output.emit_json({"ok": False, "error": msg, "endpoint": config.redact_url(ep), "revoked": False,
-                              "removed": removed})
-        else:
-            output.err.print(f"error: {msg}", soft_wrap=True, markup=False)
-        raise typer.Exit(code=1)
+            if exc.status == 401:  # the server no longer knows the token: not valid there
+                revoked = True
+            else:
+                problems.append(f"could not confirm the token was revoked on the server ({str(exc).rstrip('.')});"
+                                f" it may still be valid. Revoke it at {config.redact_url(ep)}/account/tokens/")
+    removed = False
+    if stored and not (env_token and env_token != stored):
+        try:
+            auth.remove_stored(ep, where)
+            removed = True
+        except (auth.StoreError, auth.CredentialsRefused) as exc:
+            what = str(exc).split(". kx will")[0]
+            problems.append(f"the stored token: {what}" if what.startswith("it was removed") else
+                            f"the stored token could not be removed: {what}")
+    elif stored:
+        problems.append(f"a different token is stored in the {where} for this endpoint; it was not revoked or "
+                        "removed. Unset KX_TOKEN and run `kx logout` again")
+    if env_token:
+        notes.append("KX_TOKEN is set in your environment; unset it too.")
     if json_out:
-        output.emit_json({"ok": True, "endpoint": config.redact_url(ep), "revoked": revoked, "removed": removed})
-    elif not token:
-        output.console.print("Not logged in.")
+        output.emit_json({"ok": not problems, "endpoint": config.redact_url(ep), "revoked": revoked,
+                          "removed": removed, "problems": problems, "notes": notes})
     else:
-        output.console.print("[green]Logged out.[/green]" + (" Token revoked." if revoked else ""))
+        for n in notes:
+            output.warn(n)
+        for p in problems:
+            output.err.print(f"error: {p}.", soft_wrap=True, markup=False)
+        if not problems:
+            if not token:
+                output.console.print("Not logged in.")
+            else:
+                output.console.print("[green]Logged out.[/green]" + (" Token revoked." if revoked else "")
+                                     + (" Stored token removed." if removed else ""))
+    if problems:
+        raise typer.Exit(code=1)
 
 
 @app.command()
@@ -805,15 +817,27 @@ def _download(paper: Paper, out: Path, client: httpx.Client) -> Path:
     dest = out / f"{name}.pdf"
     tmp = dest.with_suffix(".part")
     try:
+        tmp.unlink()  # a stale file or a planted link is removed, never written through
+    except FileNotFoundError:
+        pass
+    try:
         with client.stream("GET", paper.pdf_url) as resp:
             if resp.status_code >= 400:
                 raise net.SourceError("PDF", f"download failed (HTTP {resp.status_code}).")
-            with open(tmp, "wb") as fh:
-                for chunk in resp.iter_bytes():
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o666)
+            with os.fdopen(fd, "wb") as fh:
+                for chunk in resp.iter_bytes():  # size-capped by the client's transport (decoded bytes)
                     fh.write(chunk)
+        os.replace(tmp, dest)
+    except net.ResponseTooLarge as exc:
+        raise net.SourceError("PDF", f"download stopped: the file is {exc}.")
     except httpx.HTTPError as exc:
         raise net.SourceError("PDF", f"download failed ({exc.__class__.__name__}).")
-    os.replace(tmp, dest)
+    finally:
+        try:
+            tmp.unlink()  # nothing half-written is left behind
+        except FileNotFoundError:
+            pass
     return dest
 
 

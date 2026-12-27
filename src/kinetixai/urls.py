@@ -60,7 +60,7 @@ def problem(url, userinfo: bool = False) -> str | None:
     if "%" in parts.netloc:
         return "its host is percent-encoded"
     if not userinfo and (parts.username is not None or parts.password is not None or "@" in parts.netloc):
-        return "it contains user:password@ (not allowed here)"
+        return "it contains a user name or password (before an @), which is not allowed here"
     raw = parts.hostname or ""
     if not raw:
         return "it has no host"

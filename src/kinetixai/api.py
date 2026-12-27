@@ -58,6 +58,8 @@ class KinetixApi:
             self.last_status = r.status_code
         except net.ResponseTooLarge as exc:
             raise ApiError(f"{self.shown} sent an answer {exc}; kx stopped reading it.")
+        except net.EncodingRefused as exc:
+            raise ApiError(f"{self.shown} sent an answer kx will not decode ({exc}).")
         except httpx.TimeoutException:
             raise ApiError(f"{self.shown} timed out. Try again in a moment.")
         except (httpx.InvalidURL, httpx.UnsupportedProtocol, ValueError):

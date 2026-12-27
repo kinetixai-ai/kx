@@ -105,7 +105,10 @@ def test_login_whoami_ask_logout_flow(mock_http):
     assert seen[-1].headers["authorization"] == f"Bearer {TOKEN}"
 
     res = runner.invoke(cli.app, ["logout", "--json"])
-    assert json.loads(res.stdout) == {"ok": True, "endpoint": "http://localhost:8793", "revoked": True, "removed": True}
+    out = json.loads(res.stdout)
+    assert {k: out[k] for k in ("ok", "endpoint", "revoked", "removed")} == {
+        "ok": True, "endpoint": "http://localhost:8793", "revoked": True, "removed": True}
+    assert out["problems"] == []
     assert seen[-1].method == "DELETE" and seen[-1].url.params["id"] == "current"
     res = runner.invoke(cli.app, ["whoami", "--json"])
     assert res.exit_code == 1 and json.loads(res.stdout)["user"] is None

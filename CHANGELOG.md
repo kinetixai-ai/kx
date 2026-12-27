@@ -123,18 +123,26 @@
 - Masking (a backstop for free text and `--json`; kx's own URL output goes
   through `redact_url`): text is split into tokens on whitespace, quotes, '<',
   '>', '|' and '`', and scanned in linear time. In a token with a scheme,
-  everything after '://' up to the LAST '@' is hidden, unless that '@' comes
-  after a '/' which follows a real host (a dotted name, an IP or localhost,
-  with an optional numeric port): https://medium.com/@user and
-  http://x.org:8080/a?e=a@b.org stay as they are. User info before a scheme
-  ('u:pw@https://h') and bare 'u:pw@host' are hidden too; e-mail addresses
-  and BibTeX '@entries' are not. Limits: a password containing whitespace or
-  one of those separators is split; an '@' in the query of a URL with no path
-  ('https://h?e=a@b') is hidden (over-masking).
+  anything before the scheme is masked like bare text, and everything after
+  the first '://' up to the LAST '@' is hidden. The one exception: a token
+  with a single '://' whose host is a plain name, IP or localhost WITHOUT a
+  port, ended by '/', with every '@' after that '/'
+  (https://medium.com/@user stays as it is). Bare 'u:pw@host' is hidden;
+  e-mail addresses and BibTeX '@entries' are not. The rule errs towards
+  over-masking: a host with a port (http://x.org:8080/a?e=a@b.org), a URL
+  inside another URL, and an '@' in a query with no path are hidden too.
+  Limits: a password containing whitespace or one of those separators is
+  split, so its tail may show.
 - Every response kx reads is capped (a transport wrapper on every client,
   proxy routes included): 128 MiB in general, 16 MiB for KinetixAI API
-  answers, 1 MiB for doctor probes, 64 MiB for Ollama. API calls also have a
-  300 s total deadline; doctor probes 20 s.
+  answers, 1 MiB for doctor probes, 64 MiB for Ollama. The cap counts DECODED
+  bytes: kx asks only for gzip or deflate, decodes them itself in bounded
+  steps (a small compressed "bomb" stops at the cap) and refuses any other
+  content encoding. API calls also have a 300 s total deadline, doctor probes
+  20 s, Ollama embeddings 600 s per batch and 60 s for the question. The
+  deadline is checked once the headers arrive and while the body is read; it
+  applies to each attempt and each redirect hop, and running out of it is
+  not retried.
 - `kx rag ask` gives up on Ollama's written answer after 120 s without data
   or 300 s in total, then shows the passages and says so (before, a single
   read could wait 10 minutes).
@@ -144,6 +152,20 @@
   (revoked on the server, removed from the keyring, file refused). Note:
   `whoami` and `ask` still use a token from the keyring when the token file
   is refused; only the refused file itself is not used.
+- `kx logout` says exactly what happened and exits 1 whenever a token may
+  still be valid or still stored: a keyring that cannot be read (nothing is
+  sent), a keyring entry or token file that cannot be removed (no
+  traceback), or a different stored token while KX_TOKEN is set (the
+  KX_TOKEN token is revoked; the stored one is left alone and reported).
+  It notes when KX_NO_KEYRING=1 meant the keyring was not checked.
+- `kx get --pdf` and `kx library add --pdf` write the download to a fresh
+  `.part` file (an old file or link there is removed first, then created
+  with O_EXCL) and remove it if the download fails.
+- `kx mcp --write` reads only a regular client config file (a FIFO or device
+  is refused, without blocking) and copies its mode from the same open
+  handle, never through a link.
+- Text kx prints from settings and warnings has C0/C1 control characters,
+  DEL and bidirectional-override characters removed.
 - A config folder that other OS users can change is flagged with a warning,
   but a `config.json` inside it that passes the file checks (this user's,
   0600, not a link) is still used; this is deliberate (founder decision).
