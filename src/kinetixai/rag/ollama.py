@@ -54,6 +54,20 @@ def models(url: str, client: httpx.Client | None = None, why: list | None = None
             c.close()
 
 
+def digests(url: str, client: httpx.Client) -> dict[str, str] | None:
+    """{model name: digest} from the local model list, or None when Ollama is
+    not running or answers in an unexpected shape. Used to pin a model."""
+    try:
+        r = net.request(client, "GET", url.rstrip("/") + "/api/tags", source=SOURCE, retries=0, max_bytes=MAX_TAGS_BYTES)
+        data = _json(r)
+    except net.SourceError:
+        return None
+    items = data.get("models")
+    if not isinstance(items, list):
+        return None
+    return {str(m.get("name", "")): str(m.get("digest", "")) for m in items if isinstance(m, dict)}
+
+
 def has_model(installed: list[str] | None, name: str) -> bool:
     if not installed:
         return False
@@ -119,10 +133,17 @@ def _vectors(value, want: int) -> list[list[float]]:
     return [[float(x) for x in v] for v in value]
 
 
-def chat(url: str, model: str, messages: list[dict], client: httpx.Client) -> str:
+def chat(url: str, model: str, messages: list[dict], client: httpx.Client,
+         schema: dict | None = None, options: dict | None = None) -> str:
+    """One non-streamed chat answer. `schema` (a JSON schema) asks Ollama for
+    structured output; `options` overrides the sampling defaults. Callers that
+    pass neither get exactly the request kx has always sent."""
+    body = {"model": model, "messages": messages, "stream": False,
+            "options": {"temperature": 0.2, **(options or {})}}
+    if schema is not None:
+        body["format"] = schema
     r = net.request(client, "POST", url.rstrip("/") + "/api/chat", source=SOURCE, retries=0, max_bytes=MAX_RESPONSE_BYTES,
-                    json={"model": model, "messages": messages, "stream": False,
-                          "options": {"temperature": 0.2}})
+                    json=body)
     msg = _json(r).get("message")
     content = msg.get("content") if isinstance(msg, dict) else None
     if msg is not None and not isinstance(msg, dict) or content is not None and not isinstance(content, str):
