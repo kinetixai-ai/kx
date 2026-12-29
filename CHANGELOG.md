@@ -1,6 +1,16 @@
 # Changelog
 
 ## 0.2.2 (unreleased, not on PyPI yet)
+- **Behaviour change:** `kx library add` now exits 1 when any reference fails,
+  not only when all of them do, so a script can trust the exit code. With
+  `--json` it prints exactly one JSON object, now with `"ok"`, listing what was
+  added and what failed; before, a failure printed a second `{"ok": false}`
+  object first and stdout could not be parsed.
+- `kx mcp` keeps answering after a malformed line (an empty line, garbage,
+  truncated JSON, a batch array); a regression test now guards this. The
+  bundled MCP SDK sends no JSON-RPC error for a line it cannot parse.
+- A regression test shows `kx rag ask` stops at its total answer deadline
+  (ANSWER_DEADLINE, 300 s) however slowly Ollama sends its reply.
 - **Behaviour change (MCP):** `library_search` is off by default. It is only
   registered when the server is started with `kx mcp --library-search` (not in
   `tools/list` otherwise; calling it is an unknown-tool error). It is separate
