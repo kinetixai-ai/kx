@@ -49,10 +49,15 @@ JSON_ERRORS = False
 _json_error_emitted = False
 
 
-def error(msg: str) -> None:
+def error(msg: str, *, json_object: bool = True) -> None:
+    """Report an error on stderr, and in --json mode as one object on stdout.
+
+    A command that reports per-item failures inside its own JSON result passes json_object=False,
+    so stdout stays a single document: the command's result, which lists what failed.
+    """
     global _json_error_emitted
     err.print(f"[red]error:[/red] {escape(str(msg))}", soft_wrap=True)
-    if JSON_ERRORS and not _json_error_emitted:
+    if json_object and JSON_ERRORS and not _json_error_emitted:
         _json_error_emitted = True
         emit_json({"ok": False, "error": str(msg)})
 

@@ -515,14 +515,17 @@ def library_add(
                 added.append({**entry, "created": created})
             except (net.SourceError, library.LibraryError) as exc:
                 failed.append({"ref": ref, "error": str(exc)})
-                output.error(f"{ref}: {exc}")
+                # Listed in the result below; a second JSON object here would break --json.
+                output.error(f"{ref}: {exc}", json_object=False)
     if json_out:
-        output.emit_json({"added": added, "failed": failed, "library": str(library.library_path())})
+        output.emit_json({"ok": not failed, "added": added, "failed": failed, "library": str(library.library_path())})
     else:
         for e in added:
             verb = "added" if e["created"] else "updated"
             output.console.print(f"[green]{verb}[/green] {e['key']}  {e.get('title') or ''}")
-    if failed and not added:
+    # Any failure fails the command, so a script can trust the exit code; the result above says
+    # which references were added and which were not.
+    if failed:
         raise typer.Exit(code=1)
 
 
