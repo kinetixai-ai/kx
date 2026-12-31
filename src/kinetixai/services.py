@@ -312,3 +312,12 @@ def research_status(*, offline: bool = False, refresh: bool = False) -> dict:
     return {"schema": "kx/v1", "kind": "research-status", "url": meta.get("url"),
             "cached": meta.get("cached", False), "offline": meta.get("offline", False), "feeds": rows,
             "live_search": data.get("live_search")}
+
+
+def grounding_of(data: dict, asked: str) -> str | None:
+    """What an explainer brief says it was written from, only when the endpoint returned the paper that
+    was asked for and says so: "arXiv abstract", or None (the brief is then marked as not checked)."""
+    got = str((data or {}).get("arxivId") or "").split("v")[0]
+    if got != str(asked).split("v")[0]:
+        return None
+    return "arXiv abstract" if (data or {}).get("grounding") in (None, "abstract") else None

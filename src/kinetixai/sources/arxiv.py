@@ -1,6 +1,7 @@
 """arXiv search via the public Atom API."""
 from __future__ import annotations
 
+import re
 import xml.etree.ElementTree as ET
 
 import httpx
@@ -21,7 +22,14 @@ def search(query: str, limit: int, client: httpx.Client) -> list[Paper]:
 
 
 def _parse(xml_text: str) -> list[Paper]:
-    root = ET.fromstring(xml_text)
+    # arXiv's Atom feed never has a DTD. Refuse one, so entity tricks (billion laughs, external
+    # entities) never reach the parser whatever the expat version.
+    if re.search(r"<!\s*(DOCTYPE|ENTITY)", xml_text[:4096], re.IGNORECASE) or "<!ENTITY" in xml_text:
+        raise ValueError("arXiv answered with a document type declaration, which kx does not parse")
+    try:
+        root = ET.fromstring(xml_text)  # nosec B314 - no DTD or entity reaches here (refused above)
+    except ET.ParseError as exc:
+        raise ValueError(f"arXiv answered with XML kx could not read ({exc})") from None
     papers: list[Paper] = []
     for entry in root.findall(f"{ATOM}entry"):
         title = (entry.findtext(f"{ATOM}title") or "").strip().replace("\n", " ")

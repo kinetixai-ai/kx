@@ -392,8 +392,8 @@ def normalise_ollama(host: str) -> str:
         scheme = scheme.lower()  # HTTP://... is http; any other scheme stays and is refused later
     else:
         scheme, rest = "http", host
-    if rest.startswith("0.0.0.0"):
-        rest = "localhost" + rest[len("0.0.0.0"):]
+    if rest.startswith("0.0.0.0"):  # nosec B104 - a client address: 0.0.0.0 is rewritten to localhost
+        rest = "localhost" + rest[len("0.0.0.0"):]  # nosec B104
     if ":" not in rest.split("/", 1)[0]:
         rest = rest + ":11434"
     return f"{scheme}://{rest}"

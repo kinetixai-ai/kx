@@ -192,6 +192,28 @@ def from_local_pdf(path: Path, copy: bool = False) -> tuple[Paper, Path]:
     return Paper(title=title, authors=authors, source="local file"), dest
 
 
+class ImportPathRefused(LibraryError):
+    """A pdf_path in an import file that points outside the file's own folder."""
+
+
+def imported_pdf(raw: str, base: Path) -> Path:
+    """A pdf_path from an import file, which may come from someone else: only a .pdf inside the
+    import file's own folder (or below it). An absolute path, `~`, `..` or a symlink out of that
+    folder is refused, so a shared file cannot pull a private document into the library and, from
+    there, into `kx rag` answers. `kx library add --pdf` is the way to attach any other file."""
+    if raw.startswith("~"):
+        raise ImportPathRefused(f"pdf_path {raw!r} is refused: paths in an import file must stay inside its folder.")
+    pdf = Path(raw)
+    target = (pdf if pdf.is_absolute() else base / pdf).resolve()
+    try:
+        target.relative_to(base)
+    except ValueError:
+        raise ImportPathRefused(f"pdf_path {raw!r} is refused: paths in an import file must stay inside its folder.")
+    if target.suffix.lower() != ".pdf":
+        raise ImportPathRefused(f"pdf_path {raw!r} is refused: only .pdf files can be attached from an import file.")
+    return target
+
+
 def read_import_file(path: Path) -> list[tuple[Paper, dict]]:
     """Papers from a JSON file: one object, a list, or a `kx library export --format json` dump."""
     try:
@@ -215,7 +237,6 @@ def read_import_file(path: Path) -> list[tuple[Paper, dict]]:
                 raw_tags = [raw_tags]
             extras = {"tags": [str(t) for t in raw_tags if str(t).strip()], "pdf_path": None}
             if d.get("pdf_path"):
-                pdf = Path(str(d["pdf_path"])).expanduser()
-                extras["pdf_path"] = pdf if pdf.is_absolute() else base / pdf
+                extras["pdf_path"] = imported_pdf(str(d["pdf_path"]), base)
             out.append((Paper.from_dict(d), extras))
     return out

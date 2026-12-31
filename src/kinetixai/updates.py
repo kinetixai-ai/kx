@@ -8,6 +8,7 @@ off with KX_NO_UPDATE_CHECK=1 or `kx config set update_check off`.
 from __future__ import annotations
 
 import json
+import re
 import os
 import sys
 import time
@@ -43,6 +44,15 @@ def _ver(v: str) -> tuple:
     return parse(v)
 
 
+# A release version as PyPI writes it (0.3.0, 0.3.1rc1, 1.0.0.post1): nothing else is ever shown,
+# so a tampered cache or answer cannot put terminal escape codes on screen.
+_VERSION_RE = re.compile(r"^\d{1,4}(?:\.\d{1,6}){1,3}(?:(?:a|b|rc|\.post|\.dev)\d{1,6})?$")
+
+
+def _clean(v) -> str | None:
+    return v if isinstance(v, str) and _VERSION_RE.match(v) else None
+
+
 def latest(client: httpx.Client | None = None, now: float | None = None) -> str | None:
     """Latest release on PyPI, from a daily cache. None if unknown."""
     now = now or time.time()
@@ -52,24 +62,24 @@ def latest(client: httpx.Client | None = None, now: float | None = None) -> str 
     except (OSError, ValueError):
         state = {}
     if now - float(state.get("checked_at") or 0) < EVERY:
-        return state.get("latest")
+        return _clean(state.get("latest"))
     own = client is None
     c = client or net.client(timeout=httpx.Timeout(2.0, connect=1.5))
     found = None
     try:
         r = c.get(PYPI)
         if r.status_code == 200:
-            found = (r.json().get("info") or {}).get("version")
+            found = _clean((r.json().get("info") or {}).get("version"))
     except (httpx.HTTPError, ValueError):
         found = None
     finally:
         if own:
             c.close()
     try:
-        config.write_text_atomic(path, json.dumps({"checked_at": now, "latest": found or state.get("latest")}))
+        config.write_text_atomic(path, json.dumps({"checked_at": now, "latest": found or _clean(state.get("latest"))}))
     except OSError:
         pass
-    return found or state.get("latest")
+    return found or _clean(state.get("latest"))
 
 
 def notice(client: httpx.Client | None = None) -> str | None:

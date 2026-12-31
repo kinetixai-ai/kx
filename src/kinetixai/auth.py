@@ -9,7 +9,10 @@ Order of preference:
      macOS/Linux; on Windows it sits in the per-user profile directory.
 
 Tokens are stored per endpoint, so a localhost token never gets sent to
-kinetixai.ai and vice versa. The token is never printed.
+kinetixai.ai and vice versa. KX_TOKEN follows the same rule: it is used only
+for https://kinetixai.ai, a loopback endpoint, or the endpoint named in
+KX_TOKEN_ENDPOINT, so an endpoint changed by a settings file, a CI variable or
+a direnv file never receives it. The token is never printed.
 """
 from __future__ import annotations
 
@@ -162,10 +165,36 @@ def save(endpoint: str, token: str) -> str:
     return str(creds_path())
 
 
+DEFAULT_ENDPOINT = "https://kinetixai.ai"
+
+
+def env_token_allowed(endpoint: str) -> bool:
+    """KX_TOKEN goes only to kinetixai.ai, a loopback endpoint (local development),
+    or the endpoint the user named for it in KX_TOKEN_ENDPOINT."""
+    from .urls import is_loopback
+    ep = (endpoint or "").strip().rstrip("/")
+    named = (os.environ.get("KX_TOKEN_ENDPOINT") or "").strip().rstrip("/")
+    return ep == DEFAULT_ENDPOINT or bool(named and ep == named) or is_loopback(ep)
+
+
+def env_token(endpoint: str) -> str | None:
+    """KX_TOKEN for this endpoint, or None (unset, or not for this endpoint)."""
+    env = (os.environ.get("KX_TOKEN") or "").strip()
+    return env if env and env_token_allowed(endpoint) else None
+
+
+def env_token_refused(endpoint: str) -> bool:
+    """KX_TOKEN is set but this endpoint may not receive it."""
+    return bool((os.environ.get("KX_TOKEN") or "").strip()) and not env_token_allowed(endpoint)
+
+
 def load(endpoint: str, any_store: bool = False) -> str | None:
-    env = os.environ.get("KX_TOKEN")
+    env = env_token(endpoint)
     if env:
-        return env.strip()
+        return env
+    if env_token_refused(endpoint):
+        # Set for another endpoint: never fall back to a stored token silently either.
+        return None
     endpoint = endpoint.rstrip("/")
     kr = _keyring(any_store)
     if kr is not None:
@@ -180,8 +209,10 @@ def load(endpoint: str, any_store: bool = False) -> str | None:
 
 def source(endpoint: str) -> str | None:
     """Where the active token comes from: 'env', 'keyring', 'file' or None."""
-    if os.environ.get("KX_TOKEN"):
+    if env_token(endpoint):
         return "env"
+    if env_token_refused(endpoint):
+        return None
     endpoint = endpoint.rstrip("/")
     kr = _keyring()
     if kr is not None:

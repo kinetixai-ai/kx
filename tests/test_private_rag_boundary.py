@@ -418,11 +418,20 @@ def test_symlinked_library_file_is_refused_with_a_clear_message(tmp_path):
 def test_symlinked_library_pdf_is_not_read(notes, tmp_path):
     from kinetixai import library
     _, secret = notes
-    link = tmp_path / "paper.md"  # a text "PDF" path is enough: the read is what is checked
+    link = tmp_path / "paper.pdf"  # named .pdf so the symlink check, not the .pdf-only rule, refuses it
     link.symlink_to(secret)
     library.save([{"key": "local:p", "title": "Paper", "pdf_path": str(link), "tags": []}])
     summary = rag_index.build(embeddings=False)
     assert any("skipped PDF for local:p" in w for w in summary["warnings"])
+    assert CANARY not in rag_index.index_path().read_text()
+
+
+def test_library_entry_reads_only_a_pdf(notes, tmp_path):
+    from kinetixai import library
+    _, secret = notes
+    library.save([{"key": "local:q", "title": "Paper", "pdf_path": str(secret), "tags": []}])
+    summary = rag_index.build(embeddings=False)
+    assert any("only a .pdf is read for a library entry" in w for w in summary["warnings"])
     assert CANARY not in rag_index.index_path().read_text()
 
 
@@ -1577,6 +1586,7 @@ def test_cli_fails_closed_when_the_settings_file_is_refused(mock_http, monkeypat
     else:
         _settings(kind)
     monkeypatch.setenv("KX_TOKEN", "kx_" + "k" * 40)
+    monkeypatch.setenv("KX_TOKEN_ENDPOINT", "https://research.example.org")  # the user named this endpoint for it
     for args, inp in ((["ask", "QUESTIONZ"], None), (["ask", "QUESTIONZ", "--json"], None),
                       (["login", "--token-stdin"], "kx_" + "k" * 40 + "\n"), (["whoami"], None),
                       (["whoami", "--json"], None), (["logout"], None)):
@@ -1596,6 +1606,7 @@ def test_api_redirects_are_never_followed_even_for_a_remote_endpoint(mock_http, 
     import httpx
     seen = mock_http(lambda r: httpx.Response(status, headers={"Location": "https://elsewhere.example/steal"}))
     monkeypatch.setenv("KX_TOKEN", "kx_" + "l" * 40)
+    monkeypatch.setenv("KX_TOKEN_ENDPOINT", "https://research.example.org")  # the user named this endpoint for it
     config.set_value("endpoint", "https://research.example.org")
     for args, inp in ((["ask", "QUESTIONR", "--json"], None), (["whoami"], None),
                       (["login", "--token-stdin"], "kx_" + "l" * 40 + "\n"), (["logout"], None)):

@@ -13,7 +13,8 @@ _NEW = r"\d{4}\.\d{4,5}(?:v\d+)?"
 _OLD = r"[a-z][a-z\-]*(?:\.[A-Z]{2})?/\d{7}(?:v\d+)?"
 ARXIV_RE = re.compile(rf"^(?:{_NEW}|{_OLD})$")
 _IN_URL = re.compile(rf"(?:arxiv\.org/(?:abs|pdf|html)/|huggingface\.co/papers/|hf\.co/papers/)({_NEW}|{_OLD})")
-DOI_RE = re.compile(r"^10\.\d{4,9}/\S+$")
+# A DOI is a path at fixed hosts (OpenAlex, Crossref): no query, fragment or `..` segment can ride along.
+DOI_RE = re.compile(r"^10\.\d{4,9}/[^\s?#\\]+$")
 
 
 def arxiv_id(text: str) -> str | None:
@@ -36,7 +37,9 @@ def doi(text: str) -> str | None:
     for pre in ("https://doi.org/", "http://doi.org/", "https://dx.doi.org/", "doi:"):
         if t.lower().startswith(pre):
             t = t[len(pre):]
-    return t if DOI_RE.match(t) else None
+    if not DOI_RE.match(t) or any(seg in (".", "..") for seg in t.split("/")):
+        return None
+    return t
 
 
 def resolve(ident: str, client: httpx.Client) -> Paper | None:

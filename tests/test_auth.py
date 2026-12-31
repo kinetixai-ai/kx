@@ -58,7 +58,19 @@ def test_tokens_are_per_endpoint_and_deletable():
 
 def test_env_token_wins(monkeypatch):
     monkeypatch.setenv("KX_TOKEN", TOKEN)
-    assert auth.load("https://anything") == TOKEN and auth.source("https://anything") == "env"
+    assert auth.load("https://kinetixai.ai") == TOKEN and auth.source("https://kinetixai.ai") == "env"
+    assert auth.load("http://localhost:8788") == TOKEN  # local development
+
+
+def test_env_token_only_for_its_endpoint(monkeypatch):
+    """KX_TOKEN is never sent to an endpoint changed by settings, CI or direnv."""
+    monkeypatch.setenv("KX_TOKEN", TOKEN)
+    assert auth.load("https://evil.example") is None and auth.source("https://evil.example") is None
+    auth.save("https://evil.example", "kx_" + "s" * 43)  # nor is a stored token used instead
+    assert auth.load("https://evil.example") is None
+    monkeypatch.setenv("KX_TOKEN_ENDPOINT", "https://staging.kinetixai.ai/")
+    assert auth.load("https://staging.kinetixai.ai") == TOKEN
+    assert auth.load("https://evil.example") is None
 
 
 def test_keyring_used_when_available(monkeypatch):

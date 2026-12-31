@@ -55,13 +55,30 @@ def _paths(kind: str, endpoint: str) -> tuple[Path, Path]:
     return d / f"{kind}.json", d / f"{kind}.meta.json"
 
 
+def _require_https(ep: str) -> None:
+    """Feeds come from https, or from a loopback endpoint in development: never plain http over a
+    network, where anyone on the path could change the links and text agents are given."""
+    from .urls import is_loopback
+    if not str(ep).lower().startswith("https://") and not is_loopback(ep):
+        raise FeedError(f"{config.redact_url(ep)} is not https, so kx will not read feeds from it. "
+                        "Use an https endpoint (kx config set endpoint https://kinetixai.ai).")
+
+
+CACHE_CAP = 16 * 1024 * 1024
+
+
 def _read_cache(kind: str, endpoint: str) -> tuple[dict | None, dict]:
     body, meta = _paths(kind, endpoint)
     try:
-        data = json.loads(body.read_text(encoding="utf-8"))
-        info = json.loads(meta.read_text(encoding="utf-8")) if meta.is_file() else {}
+        # Through the same checks as kx's other private files: no symlink, owner only, size cap.
+        raw = config.read_private_bytes(body, CACHE_CAP)
+        if raw is None:
+            return None, {}
+        data = json.loads(raw.decode("utf-8"))
+        mraw = config.read_private_bytes(meta, 1024 * 1024)
+        info = json.loads(mraw.decode("utf-8")) if mraw else {}
         return (data if isinstance(data, dict) else None), (info if isinstance(info, dict) else {})
-    except (OSError, ValueError):
+    except (OSError, ValueError, config.UnsafeFile):
         return None, {}
 
 
@@ -153,6 +170,7 @@ def get(kind: str, *, endpoint: str | None = None, offline: bool = False, refres
 
     own = client is None
     from .urls import is_loopback
+    _require_https(ep)
     # A loopback (development) endpoint is reached directly, never through a proxy.
     c = client or net.client(headers={"Accept": "application/json"}, direct=is_loopback(ep))
     try:
@@ -283,7 +301,9 @@ def research(which: str, *, endpoint: str | None = None, offline: bool = False, 
             raise FeedError("no saved copy of the research status yet. Run it once online.")
         return None
     own = client is None
-    c = client or net.client(headers={"Accept": "application/json"})
+    from .urls import is_loopback
+    _require_https(ep)
+    c = client or net.client(headers={"Accept": "application/json"}, direct=is_loopback(ep))
     try:
         try:
             r = net.request(c, "GET", ep + path, source=SOURCE, allow_404=True, retries=1)

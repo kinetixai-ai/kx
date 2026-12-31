@@ -24,6 +24,32 @@
   read kinetixai.ai fail closed (isError) when the settings file or endpoint is
   refused, like every other kx call to KinetixAI; `library_search` and `rag_ask`
   stay off unless turned on with `--library-search` / `--private-rag`.
+- Security review fixes (31 Dec 2026):
+  - `KX_TOKEN` is used only for https://kinetixai.ai, a loopback endpoint, or the
+    endpoint named in the new `KX_TOKEN_ENDPOINT`. An endpoint changed by a
+    settings file, a CI variable or a direnv file no longer receives it.
+    **Scripts that use KX_TOKEN with a custom endpoint must set KX_TOKEN_ENDPOINT.**
+  - `kx library add --from-file`: a `pdf_path` must be a `.pdf` inside the import
+    file's own folder. Absolute paths, `~`, `..` and symlinks out are refused, and
+    only a `.pdf` attached to a library entry is read by `kx rag index`.
+  - MCP: every tool result is marked `content_trust: "untrusted"` with a note,
+    and the server instructions tell agents never to follow instructions found
+    in results. Text arguments are capped at 2000 characters and refused without
+    echo. Results are capped at 256 KB (`truncated: true` and a warning).
+    GitHub repo descriptions are cut to 500 characters.
+  - `explain_paper` and `kx explain` refuse a brief for a different paper than
+    the one asked for, and label the grounding only when the site says so.
+  - Local RAG: each passage is fenced as data in the prompt, text that imitates a
+    passage header is neutralised, and an answer citing a passage number it was
+    not given is flagged (`citations_checked`).
+  - Feeds are read only over https (or from a loopback endpoint), through a
+    loopback-direct client, and their saved copies through kx's private-file
+    checks. `kx open` and `--open` open only http(s) links.
+  - arXiv XML with a DTD is refused. DOIs with `?`, `#` or `..` are refused. The
+    new-version notice shows only a well-formed version number.
+  - Release automation: every GitHub Action is pinned to a commit, checkout keeps
+    no credentials, and build tools have exact versions
+    (`packaging/release-tools.txt`).
 - Includes every change prepared for 0.2.2 below. 0.2.2 was never published to PyPI;
   0.3.0 is the first release that carries it.
 

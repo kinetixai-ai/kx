@@ -126,6 +126,11 @@ def _interactive() -> bool:
 
 
 def _open(url: str) -> None:
+    # Links come from feeds and third-party records: only a web page is opened, never a file://,
+    # javascript: or custom-scheme link.
+    if not re.match(r"^https?://[^\s]+$", str(url or ""), re.IGNORECASE):
+        output.error("kx opens only http(s) links; this one was not opened.")
+        return
     output.err.print(f"[dim]opening {url}[/dim]")
     webbrowser.open(url)
 
@@ -376,8 +381,13 @@ def login(
     auth.check_store()  # a refused token file stops here: nothing is sent, nothing replaced
     if token_stdin:
         token = sys.stdin.readline().strip()
-    elif os.environ.get("KX_TOKEN"):
-        token = os.environ["KX_TOKEN"].strip()
+    elif auth.env_token_refused(ep):
+        output.error(f"KX_TOKEN is not sent to {config.redact_url(ep)}: it goes only to https://kinetixai.ai, "
+                     "a loopback endpoint, or the endpoint named in KX_TOKEN_ENDPOINT. Set KX_TOKEN_ENDPOINT "
+                     "to this endpoint if you meant it, or use --token-stdin.")
+        raise typer.Exit(code=exitcodes.USAGE)
+    elif auth.env_token(ep):
+        token = auth.env_token(ep)
     elif not _interactive():
         output.error("no token given and kx cannot prompt here. Use --token-stdin or set KX_TOKEN.")
         raise typer.Exit(code=exitcodes.USAGE)
@@ -415,7 +425,7 @@ def logout(
     or still stored. With KX_TOKEN set, that token is revoked; a different
     stored token is left alone (unset KX_TOKEN and run logout again)."""
     ep = _endpoint(endpoint)
-    env_token = (os.environ.get("KX_TOKEN") or "").strip() or None
+    env_token = auth.env_token(ep)
     problems: list[str] = []
     notes: list[str] = []
     if os.environ.get("KX_NO_KEYRING") == "1":
@@ -488,7 +498,9 @@ def whoami(
         if json_out:
             output.emit_json({"endpoint": config.redact_url(ep), "user": None})
         else:
-            output.error(f"not logged in. Create a token at {config.redact_url(ep)}/account/tokens/ and run `kx login`.")
+            hint = (" KX_TOKEN is set but is not sent to this endpoint; set KX_TOKEN_ENDPOINT to it if you meant it."
+                    if auth.env_token_refused(ep) else "")
+            output.error(f"not logged in. Create a token at {config.redact_url(ep)}/account/tokens/ and run `kx login`.{hint}")
         raise typer.Exit(code=exitcodes.AUTH)
     with _client(ep) as client:
         user = KinetixApi(ep, client, token).me()
@@ -588,13 +600,16 @@ def explain(
     ep = _endpoint()
     with _client(ep) as client:
         data = KinetixApi(ep, client).explain(base_id(aid))
+    if str(data.get("arxivId") or "") != base_id(aid):
+        output.error(f"the endpoint returned a brief for a different paper than {base_id(aid)}; kx does not show it.")
+        raise typer.Exit(code=exitcodes.ERROR)
     data.pop("ok", None)
     if lens:
         b = data.get("brief") or {}
         b["lenses"] = {lens: (b.get("lenses") or {}).get(lens)}
     url = f"{ep}/paper/explain/?arxiv={base_id(aid)}"
     if json_out:
-        output.emit_json({**data, "grounding": "arXiv abstract", "explainer_url": url})
+        output.emit_json({**data, "grounding": services.grounding_of(data, base_id(aid)) or "unknown", "explainer_url": url})
     else:
         output.explain(data)
     if open_:

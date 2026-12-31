@@ -43,13 +43,26 @@ def repo(full_name: str, client: httpx.Client) -> Repo | None:
     return _repo(data) if data else None
 
 
+# Repo descriptions are written by anyone and some run to hundreds of kilobytes; a list of repos
+# goes to people and to AI agents, so each description is cut to a readable length.
+DESCRIPTION_CHARS = 500
+
+
+def clip_text(value, limit: int):
+    """Text from a third party, trimmed to `limit` characters (with an ellipsis), or None."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    v = " ".join(value.split())
+    return v if len(v) <= limit else v[: limit - 1].rstrip() + "\u2026"
+
+
 def _repo(i: dict) -> Repo:
     lic = i.get("license") or {}
     return Repo(
         name=i.get("full_name") or i.get("name") or "",
         url=i.get("html_url") or "",
         stars=i.get("stargazers_count"),
-        description=i.get("description") or None,
+        description=clip_text(i.get("description"), DESCRIPTION_CHARS),
         language=i.get("language") or None,
         license=(lic.get("spdx_id") if lic.get("spdx_id") not in (None, "NOASSERTION") else lic.get("name")) or None,
         updated=(i.get("pushed_at") or i.get("updated_at") or None),

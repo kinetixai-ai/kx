@@ -28,10 +28,11 @@ jobs:
   dist:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          persist-credentials: false
           ref: ${{ inputs.tag || github.ref }}
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.12"
       - name: Tag must match the package version
@@ -40,7 +41,8 @@ jobs:
           INIT="$(python -c "import re; print(re.search(r'__version__ = \"([^\"]+)\"', open('src/kinetixai/__init__.py').read()).group(1))")"
           test "v$VERSION" = "$TAG" || { echo "tag $TAG != v$VERSION in pyproject.toml"; exit 1; }
           test "$VERSION" = "$INIT" || { echo "__init__.py says $INIT, pyproject says $VERSION"; exit 1; }
-      - run: pip install build twine
+      # Exact versions of the tools that build and check what is published (packaging/release-tools.txt).
+      - run: pip install -r packaging/release-tools.txt
       - run: python -m build
       - run: twine check dist/*
       # On a manual rebuild the version is already on PyPI. Rebuilding the
@@ -71,7 +73,7 @@ jobs:
               print("from PyPI:", f["filename"], f["digests"]["sha256"])
           PY
           ls -l dist
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: python-dist
           path: dist/*
@@ -85,11 +87,11 @@ jobs:
     permissions:
       id-token: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: python-dist
           path: dist
-      - uses: pypa/gh-action-pypi-publish@release/v1
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
         with:
           skip-existing: true
 
@@ -112,13 +114,14 @@ jobs:
       KX_CONFIG_DIR: ${{ github.workspace }}/.kx-bin/config
       KX_DATA_DIR: ${{ github.workspace }}/.kx-bin/data
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          persist-credentials: false
           ref: ${{ inputs.tag || github.ref }}
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.12"
-      - run: pip install ".[rag,mcp,build]"
+      - run: pip install ".[rag,mcp]" -r packaging/release-tools.txt
       - run: >
           pyinstaller --onefile --name kx --clean --noconfirm
           --collect-submodules kinetixai --collect-all mcp --copy-metadata mcp
@@ -135,7 +138,7 @@ jobs:
           python packaging/mcp_smoke.py "$BIN" mcp
           mkdir -p out
           cp "$BIN" "out/${{ matrix.asset }}"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ${{ matrix.asset }}
           path: out/${{ matrix.asset }}
@@ -151,7 +154,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           path: assets
           merge-multiple: true

@@ -34,7 +34,7 @@ def isolated(tmp_path, monkeypatch):
     monkeypatch.setenv("KX_CONFIG_DIR", str(tmp_path / "config"))
     monkeypatch.setenv("KX_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("KX_NO_KEYRING", "1")
-    for var in ("KX_TOKEN", "KINETIXAI_ENDPOINT", "OLLAMA_HOST", "GITHUB_TOKEN", "GH_TOKEN",
+    for var in ("KX_TOKEN", "KX_TOKEN_ENDPOINT", "KINETIXAI_ENDPOINT", "OLLAMA_HOST", "GITHUB_TOKEN", "GH_TOKEN",
                 "HF_TOKEN", "HUGGING_FACE_HUB_TOKEN", *PROXY_VARS):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setattr(net, "_sleep", lambda s: None)

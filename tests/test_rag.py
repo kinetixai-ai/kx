@@ -100,7 +100,7 @@ def test_hybrid_retrieval_and_local_answer_with_ollama(monkeypatch):
     assert out["retrieval"] == "hybrid" and out["model"] == "llama3.1"
     assert out["answer"].endswith("[1].") and out["local"] is True
     url, model, messages = fake.chats[0]
-    assert url == "http://localhost:11434" and "[1]" in messages[1]["content"]
+    assert url == "http://localhost:11434" and '<passage n="1"' in messages[1]["content"]
 
 
 def test_embeddings_are_cached_between_builds(monkeypatch):
