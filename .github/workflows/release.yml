@@ -44,6 +44,8 @@ jobs:
       # Exact versions of the tools that build and check what is published (packaging/release-tools.txt).
       - run: pip install -r packaging/release-tools.txt
       - run: python -m build
+        env:
+          PIP_CONSTRAINT: packaging/release-tools.txt  # the exact setuptools in the isolated build
       - run: twine check dist/*
       # On a manual rebuild the version is already on PyPI. Rebuilding the
       # wheel gives different bytes (zip timestamps), so SHA256SUMS on the

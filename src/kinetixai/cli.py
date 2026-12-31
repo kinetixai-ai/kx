@@ -973,6 +973,8 @@ def library_add(
         for p, extras in library.read_import_file(from_file):
             entry, created = library.add(p, tags + extras["tags"], extras["pdf_path"])
             added.append({**entry, "created": created})
+            if extras.get("warning"):
+                output.warn(extras["warning"])
     with _client() as client:
         for ref in refs:
             path = Path(ref).expanduser()

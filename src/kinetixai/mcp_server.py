@@ -207,7 +207,7 @@ def _tool(check=None):
             if "content_trust" not in result:
                 result["content_trust"] = "untrusted"
                 result["trust_note"] = UNTRUSTED_PUBLIC
-            return _fit(result)
+            return _fit(result, fn.__name__)
         return wrapper
     return deco
 
@@ -222,7 +222,18 @@ def _size(obj) -> int:
     return len(json.dumps(obj, ensure_ascii=False, default=str).encode("utf-8"))
 
 
-def _fit(result: dict) -> dict:
+def _clip_strings(obj, limit: int):
+    """Every string inside obj (nested dicts and lists too) cut to `limit` characters."""
+    if isinstance(obj, str):
+        return obj if len(obj) <= limit else obj[:limit] + "\u2026"
+    if isinstance(obj, list):
+        return [_clip_strings(v, limit) for v in obj]
+    if isinstance(obj, dict):
+        return {k: _clip_strings(v, limit) for k, v in obj.items()}
+    return obj
+
+
+def _fit(result: dict, tool: str = "tool") -> dict:
     if _size(result) <= MAX_RESULT_BYTES:
         return result
     lists = [k for k, v in result.items() if isinstance(v, list) and k != "warnings"]
@@ -231,14 +242,22 @@ def _fit(result: dict) -> dict:
         k = max((k for k in lists if result[k]), key=lambda k: _size(result[k]))
         result[k] = result[k][:-1]
         dropped += 1
-    for k, v in list(result.items()):  # still too large: one oversized field, cut to fit
+    clipped = False
+    for limit in (20000, 4000, 1000):  # still too large: long text anywhere in it is cut, step by step
         if _size(result) <= MAX_RESULT_BYTES:
             break
-        if isinstance(v, str) and len(v) > 2000:
-            result[k] = v[:2000] + "\u2026"
-    result["warnings"] = list(result.get("warnings") or []) + [
-        f"the result was trimmed to {MAX_RESULT_BYTES // 1024} KB"
-        + (f" ({dropped} item{'s' if dropped != 1 else ''} left out)" if dropped else "") + "."]
+        result = _clip_strings(result, limit)
+        clipped = True
+    if _size(result) > MAX_RESULT_BYTES:
+        # Nothing more can be cut honestly: an error, never a result that claims to fit.
+        return _error_result(tool, f"the result is larger than {MAX_RESULT_BYTES // 1024} KB; "
+                             "ask for fewer items.")
+    note = f"the result was trimmed to {MAX_RESULT_BYTES // 1024} KB"
+    if dropped:
+        note += f" ({dropped} item{'s' if dropped != 1 else ''} left out)"
+    if clipped:
+        note += ("; " if dropped else " (") + "long text cut" + ("" if dropped else ")")
+    result["warnings"] = list(result.get("warnings") or []) + [note + "."]
     result["truncated"] = True
     return result
 

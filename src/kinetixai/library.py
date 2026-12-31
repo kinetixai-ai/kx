@@ -196,22 +196,28 @@ class ImportPathRefused(LibraryError):
     """A pdf_path in an import file that points outside the file's own folder."""
 
 
-def imported_pdf(raw: str, base: Path) -> Path:
-    """A pdf_path from an import file, which may come from someone else: only a .pdf inside the
-    import file's own folder (or below it). An absolute path, `~`, `..` or a symlink out of that
-    folder is refused, so a shared file cannot pull a private document into the library and, from
-    there, into `kx rag` answers. `kx library add --pdf` is the way to attach any other file."""
+def imported_pdf(raw: str, base: Path, known: set[str] | None = None) -> Path:
+    """A pdf_path from an import file, which may come from someone else. Accepted: a .pdf inside the
+    import file's own folder (or below it), inside kx's own PDF folder, or one already attached in
+    your library (your own `kx library export` on this machine). Anything else, an absolute path,
+    `~`, `..` or a symlink out of those places, is refused, so a shared file cannot pull a private
+    document into the library and, from there, into `kx rag` answers. `kx library add --pdf`
+    attaches any other file."""
     if raw.startswith("~"):
         raise ImportPathRefused(f"pdf_path {raw!r} is refused: paths in an import file must stay inside its folder.")
     pdf = Path(raw)
     target = (pdf if pdf.is_absolute() else base / pdf).resolve()
-    try:
-        target.relative_to(base)
-    except ValueError:
-        raise ImportPathRefused(f"pdf_path {raw!r} is refused: paths in an import file must stay inside its folder.")
     if target.suffix.lower() != ".pdf":
         raise ImportPathRefused(f"pdf_path {raw!r} is refused: only .pdf files can be attached from an import file.")
-    return target
+    if str(target) in (known or set()):
+        return target
+    for root in (base, pdf_dir().resolve()):
+        try:
+            target.relative_to(root)
+            return target
+        except ValueError:
+            continue
+    raise ImportPathRefused(f"pdf_path {raw!r} is refused: paths in an import file must stay inside its folder.")
 
 
 def read_import_file(path: Path) -> list[tuple[Paper, dict]]:
@@ -228,6 +234,10 @@ def read_import_file(path: Path) -> list[tuple[Paper, dict]]:
         raise LibraryError(f"{path} must hold a paper object or a list of them.")
     out = []
     base = Path(path).expanduser().resolve().parent
+    try:
+        known = {str(Path(e["pdf_path"]).resolve()) for e in load() if e.get("pdf_path")}
+    except LibraryError:
+        known = set()
     for d in data:
         if isinstance(d, dict) and (d.get("title") or d.get("arxiv_id") or d.get("doi")):
             raw_tags = d.get("tags") or []
@@ -235,8 +245,12 @@ def read_import_file(path: Path) -> list[tuple[Paper, dict]]:
                 raw_tags = [t.strip() for t in raw_tags.split(",")]
             elif not isinstance(raw_tags, list):
                 raw_tags = [raw_tags]
-            extras = {"tags": [str(t) for t in raw_tags if str(t).strip()], "pdf_path": None}
+            extras = {"tags": [str(t) for t in raw_tags if str(t).strip()], "pdf_path": None, "warning": None}
             if d.get("pdf_path"):
-                extras["pdf_path"] = imported_pdf(str(d["pdf_path"]), base)
+                try:
+                    extras["pdf_path"] = imported_pdf(str(d["pdf_path"]), base, known)
+                except ImportPathRefused as exc:
+                    # The paper is still imported; only its attachment is left off.
+                    extras["warning"] = f"{d.get('title') or d.get('arxiv_id') or d.get('doi')}: {exc} The paper was added without it."
             out.append((Paper.from_dict(d), extras))
     return out

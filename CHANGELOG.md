@@ -28,28 +28,36 @@
   - `KX_TOKEN` is used only for https://kinetixai.ai, a loopback endpoint, or the
     endpoint named in the new `KX_TOKEN_ENDPOINT`. An endpoint changed by a
     settings file, a CI variable or a direnv file no longer receives it.
-    **Scripts that use KX_TOKEN with a custom endpoint must set KX_TOKEN_ENDPOINT.**
-  - `kx library add --from-file`: a `pdf_path` must be a `.pdf` inside the import
-    file's own folder. Absolute paths, `~`, `..` and symlinks out are refused, and
-    only a `.pdf` attached to a library entry is read by `kx rag index`.
+    **Behaviour change: scripts that use KX_TOKEN with a custom endpoint must set
+    KX_TOKEN_ENDPOINT.** Endpoints are compared by scheme, host and port.
+  - `kx library add --from-file`: a `pdf_path` is attached only when it is a `.pdf`
+    inside the import file's own folder, in kx's own PDF folder, or already in your
+    library (so your own export imports again). Any other attachment is left off,
+    with a warning, and the paper is still added. Only a `.pdf` attached to a
+    library entry is read by `kx rag index`.
   - MCP: every tool result is marked `content_trust: "untrusted"` with a note,
     and the server instructions tell agents never to follow instructions found
-    in results. Text arguments are capped at 2000 characters and refused without
-    echo. Results are capped at 256 KB (`truncated: true` and a warning).
-    GitHub repo descriptions are cut to 500 characters.
+    in results. GitHub repo descriptions are cut to 500 characters.
+    **Behaviour change:** text arguments over 2000 characters are an error
+    (not echoed); a result over 256 KB is trimmed (items left out, then long text
+    cut, `truncated: true` and a warning) or, if it still does not fit, an error.
+    New result fields: `content_trust`, `trust_note`, `truncated`, and in
+    `rag_ask` `citations_checked`.
   - `explain_paper` and `kx explain` refuse a brief for a different paper than
     the one asked for, and label the grounding only when the site says so.
-  - Local RAG: each passage is fenced as data in the prompt, text that imitates a
+  - Local RAG: each passage is fenced as data in the prompt (its angle brackets
+    escaped, so a document cannot open or close a passage), text that imitates a
     passage header is neutralised, and an answer citing a passage number it was
-    not given is flagged (`citations_checked`).
+    not given is flagged (`citations_checked`, `[1, 2]` groups included).
   - Feeds are read only over https (or from a loopback endpoint), through a
     loopback-direct client, and their saved copies through kx's private-file
     checks. `kx open` and `--open` open only http(s) links.
-  - arXiv XML with a DTD is refused. DOIs with `?`, `#` or `..` are refused. The
+  - arXiv XML with a DTD is refused. DOIs with `?`, `#`, `..` or their
+    percent-encoded forms are refused. The
     new-version notice shows only a well-formed version number.
   - Release automation: every GitHub Action is pinned to a commit, checkout keeps
-    no credentials, and build tools have exact versions
-    (`packaging/release-tools.txt`).
+    no credentials, and pip, the build tools and the build backend have exact
+    versions (`packaging/release-tools.txt`, used as a constraint for the build).
 - Includes every change prepared for 0.2.2 below. 0.2.2 was never published to PyPI;
   0.3.0 is the first release that carries it.
 

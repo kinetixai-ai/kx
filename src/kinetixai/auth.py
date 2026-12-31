@@ -168,13 +168,27 @@ def save(endpoint: str, token: str) -> str:
 DEFAULT_ENDPOINT = "https://kinetixai.ai"
 
 
+def _origin(url: str) -> str:
+    """scheme://host[:port] in lower case, without a default port or path: how endpoints are compared."""
+    from urllib.parse import urlsplit
+    try:
+        u = urlsplit((url or "").strip())
+        port = u.port
+    except ValueError:
+        return ""
+    if not u.scheme or not u.hostname or u.username or u.password:
+        return ""
+    default = {"https": 443, "http": 80}.get(u.scheme.lower())
+    return f"{u.scheme.lower()}://{u.hostname.lower()}" + (f":{port}" if port and port != default else "")
+
+
 def env_token_allowed(endpoint: str) -> bool:
     """KX_TOKEN goes only to kinetixai.ai, a loopback endpoint (local development),
     or the endpoint the user named for it in KX_TOKEN_ENDPOINT."""
     from .urls import is_loopback
-    ep = (endpoint or "").strip().rstrip("/")
-    named = (os.environ.get("KX_TOKEN_ENDPOINT") or "").strip().rstrip("/")
-    return ep == DEFAULT_ENDPOINT or bool(named and ep == named) or is_loopback(ep)
+    ep = _origin(endpoint)
+    named = _origin(os.environ.get("KX_TOKEN_ENDPOINT") or "")
+    return bool(ep) and (ep == DEFAULT_ENDPOINT or (bool(named) and ep == named) or is_loopback(endpoint))
 
 
 def env_token(endpoint: str) -> str | None:

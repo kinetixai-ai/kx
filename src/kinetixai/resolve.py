@@ -37,7 +37,8 @@ def doi(text: str) -> str | None:
     for pre in ("https://doi.org/", "http://doi.org/", "https://dx.doi.org/", "doi:"):
         if t.lower().startswith(pre):
             t = t[len(pre):]
-    if not DOI_RE.match(t) or any(seg in (".", "..") for seg in t.split("/")):
+    if (not DOI_RE.match(t) or any(seg in (".", "..") for seg in t.split("/"))
+            or re.search(r"%(?:2e|2f|3f|23|5c|25)", t, re.IGNORECASE)):
         return None
     return t
 
