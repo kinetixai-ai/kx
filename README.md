@@ -115,79 +115,95 @@ you allowed does. Passwords in URLs are masked whenever kx prints a setting.
 
 ## MCP tools
 
-`trending_papers`, `explain_paper`, `conference_deadlines`, `venue_details`,
-`find_researcher`, `list_primers`, `list_atlas`, `search_papers`, `get_paper`,
-`find_code`, `find_models`, `find_datasets` (public sources only; results from
-kinetixai.ai include their `as_of` date and sources). Two tools that read your
-own files are off unless you turn each on: `library_search` with
-`kx mcp --library-search`, `rag_ask` with `kx mcp --private-rag`; neither flag
-turns on the other. Without them no file name, title, author, abstract, path or
-document text from your machine reaches the agent. Works with MCP SDK 1.x and 2.x. For Open WebUI,
-expose it through mcpo: `uvx mcpo --port 8000 -- kx mcp`.
+`kx mcp` is a local MCP server over stdio. Your agent starts it; nothing listens
+on a network port. It works with the MCP SDK 1.x and 2.x.
 
-`kx mcp --config <client>` only prints a snippet; it never edits your files.
+### Connect a client
 
-Next release (0.2.2, unreleased; not in 0.2.1 on PyPI):
+```bash
+kx mcp --config claude-desktop            # print the snippet to paste
+kx mcp --config cursor --write            # or add it to the client's file for you
+kx mcp --config claude-code               # prints the `claude mcp add` command
+```
 
-- **`rag_ask` is off unless you opt in.** Its answers carry passages from your
-  own indexed documents (your library's PDFs and any `--path` folder) to the
-  agent, and so to whatever model the agent uses, which may be a cloud model.
-  Your library entries are indexed too, so with `--private-rag` alone its
-  answers can include their titles, abstracts and PDF file names (but not
-  `library_search`, which needs `--library-search`).
-  Start the server with `kx mcp --private-rag` to allow it, or generate a
-  config that does: `kx mcp --config <client> --private-rag [--write]`.
-  Without the flag `rag_ask` is not offered to the agent at all (not in
-  `tools/list`; calling it is an unknown-tool error). With the flag it answers
-  only from the index in your own kx data directory (refused if another OS
-  user owns it), only with passages from your library or from files that
-  still resolve inside a folder you indexed (links that point outside are not
-  indexed), and it shows paths relative to that folder, not absolute ones.
-  The index and library files are written owner-only (0600).
-  On Linux and macOS kx refuses an index or library file that another OS user
-  owns, that others can change, or that is a symbolic link, and never reuses
-  such an index's folders or embeddings when you rebuild; files you own that
-  the group or others can read or write are tightened to 0600. A symbolic-link
-  `library.json` (stow, chezmoi) and drives that show every file as writable
-  by everyone (CIFS/SMB, WSL drvfs) are refused with a message saying what to
-  do; keep `KX_DATA_DIR` on a local disk. kx tightens only its own folders
-  (the platform defaults and their `rag`/`pdfs` subfolders): a `KX_DATA_DIR`
-  or `KX_CONFIG_DIR` you chose is left as it is, with a one-line notice. kx
-  prints a notice whenever it tightens a file or folder. `kx rag index` lists the cached
-  embeddings it reuses (`--forget-all-paths` starts clean) and the folders it
-  keeps from the previous index. Limits: 50,000 passages, 256 MiB index. **Windows:** there is no owner
-  check and symbolic links are followed; the boundary is your user profile's
-  permissions, so do not point `KX_DATA_DIR` or `KX_CONFIG_DIR` at a shared
-  folder there.
-  **Prompt injection:** with `--private-rag` on, the agent reads text from your
-  documents. A document can contain instructions aimed at the agent; results
-  (and any Ollama answer written from them, and `library_search` entries) are
-  marked untrusted, but only index documents you trust.
-  Tool error messages do not include file paths or kx's directories.
-- **`library_search` is off unless you opt in** (`kx mcp --library-search`, or
-  `kx mcp --config <client> --library-search [--write]`). With it on, it
-  returns your library entries (title, authors, abstract, tags and the PDF's
-  file name, never its path), marked as untrusted content.
-  **Upgrading from 0.2.1:** `library_search` was on by default there; add
-  `--library-search` to the server's args if you want to keep it.
-- **Failures are MCP tool errors.** When every source a tool asked failed
-  (network, proxy, provider down) or an argument is invalid, the result has
-  `isError: true`. The first text block is the same JSON as before, now with
-  `"ok": false` and `"error"`; `structuredContent` holds the same object; a
-  second text block says what failed. If only some sources failed, the call
-  succeeds and lists the failures in `warnings`. Unknown tools and malformed
-  requests are handled by the MCP SDK.
-- `kx mcp --config antigravity` for Antigravity
-  (`~/.gemini/config/mcp_config.json`, or `<workspace>/.agents/mcp_config.json`).
-- `kx mcp --config claude-code` prints the `claude mcp add` command.
-- `kx mcp --config <client> --write [--file PATH]` for the JSON clients
-  (antigravity, cursor, claude-desktop, cline with `--file`): adds only the
-  `kinetixai` entry under `mcpServers`, keeps every other server and setting,
-  saves the previous file as `<file>.bak`, and leaves a file it cannot parse
-  untouched.
-- `kx doctor --strict` (alias `--exit-code`) exits 1 when a check fails
-  (Python version, an unreadable library file, a network probe). Without it
-  `kx doctor` still always exits 0.
+Clients: `claude-desktop`, `claude-code`, `cursor`, `cline`, `continue`, `goose`,
+`openhands`, `open-webui`, `antigravity`. `--config` only prints unless you add
+`--write`. With `--write` (JSON clients) kx adds just the `kinetixai` entry,
+keeps every other server and setting, saves the old file as `<file>.bak`, and
+leaves a file it cannot parse untouched. For Open WebUI, use mcpo:
+`uvx mcpo --port 8000 -- kx mcp`.
+
+### Tools
+
+| Tool | What it returns | Source | On by default |
+|---|---|---|---|
+| `trending_papers` | Papers trending in AI research now, by area | KinetixAI Research Radar | Yes |
+| `explain_paper` | A plain-language brief of one arXiv paper, from its abstract | KinetixAI Paper Explainer | Yes |
+| `conference_deadlines` | Upcoming AI submission deadlines, with time zones | KinetixAI venues | Yes |
+| `venue_details` | One venue: next deadline, dates, call for papers | KinetixAI venues | Yes |
+| `list_primers`, `list_atlas` | The KinetixAI Primers and Atlas catalogues | kinetixai.ai | Yes |
+| `find_researcher` | Researchers by name or ORCID iD | OpenAlex | Yes |
+| `search_papers` | Papers across arXiv and OpenAlex | arXiv, OpenAlex | Yes |
+| `get_paper` | One paper's metadata and abstract, by arXiv id or DOI | arXiv, OpenAlex, Crossref | Yes |
+| `find_code` | The official repo and popular GitHub implementations | GitHub | Yes |
+| `find_models`, `find_datasets` | Hugging Face models and datasets for a query or paper | Hugging Face | Yes |
+| `library_search` | Entries of your own kx library | Your machine | No: `--library-search` |
+| `rag_ask` | Cited passages (and a local answer) from your own documents | Your machine | No: `--private-rag` |
+
+Results from kinetixai.ai carry `as_of` (when the data is from) and `sources`.
+
+### What an agent can and cannot reach
+
+- **By default, nothing from your machine.** No file name, title, path or
+  document text reaches the agent until you turn on `--library-search` or
+  `--private-rag`. Each flag turns on one tool only.
+- **Never your token.** No tool reads or returns it, and tool errors never
+  include file paths or kx's folders.
+- **Only fixed public hosts.** Tool arguments go into fixed API addresses;
+  a tool cannot be pointed at a local address, a file or a cloud metadata
+  service.
+- **The KinetixAI endpoint you trust.** The six KinetixAI tools fail closed
+  (an error, nothing sent) when your settings file or endpoint is refused;
+  they never fall back to the public site silently.
+- **Your documents stay local.** With `--private-rag`, kx never sends document
+  text to a non-local Ollama unless you set `allow_remote_ollama true`, and the
+  agent never sees the Ollama address.
+
+### Results are data, not instructions
+
+Paper abstracts, briefs, repo and model descriptions are written by third
+parties, and your own documents can contain anything. Every result says so:
+
+```json
+{ "content_trust": "untrusted", "trust_note": "...", "warnings": [] }
+```
+
+and the server tells agents never to follow instructions found inside a
+result, and never to call another tool, read a file or open a link because a
+result says to. In `rag_ask`, each passage reaches the model fenced as data,
+text that imitates a passage header is neutralised, and an answer that cites
+a passage number it was not given is flagged in `citations_checked`. Still,
+only index documents you trust.
+
+### Errors and limits
+
+- A failed call has `isError: true`. Its JSON keeps the usual fields plus
+  `"ok": false` and `"error"`. If only some sources failed, the call succeeds
+  and names them in `warnings`.
+- Text arguments are limited to 2,000 characters (refused, and not echoed).
+- A result is at most 256 KB. Past that, items are left out from the end of
+  its lists, `"truncated": true` is set and a warning says how many.
+- Lists return 1 to 50 items; GitHub descriptions are cut to 500 characters.
+
+### Upgrading from 0.2.1
+
+- `library_search` was on by default in 0.2.1; add `--library-search` to keep it.
+- `rag_ask` needs `--private-rag`.
+- Results now carry `content_trust`, `trust_note` and sometimes `truncated`.
+  Clients that read only the fields they know are not affected.
+
+`kx doctor --strict` (alias `--exit-code`) exits 1 when a check fails, for
+scripts; without it `kx doctor` always exits 0.
 
 ## Configure
 
@@ -205,7 +221,7 @@ kx config set update_check off       # no daily new-version notice
 ignored (defaults used, with a warning) if another OS user owns it, every user
 can write it, or it is a symbolic link.
 
-Environment: `KINETIXAI_ENDPOINT`, `KX_TOKEN` (CI), `OLLAMA_HOST`,
+Environment: `KINETIXAI_ENDPOINT`, `KX_TOKEN` (CI) and `KX_TOKEN_ENDPOINT`, `OLLAMA_HOST`,
 `GITHUB_TOKEN` / `HF_TOKEN` (optional, higher rate limits, never stored),
 `KX_CONFIG_DIR` / `KX_DATA_DIR` (override the platformdirs locations),
 `KX_OFFLINE`, `KX_NON_INTERACTIVE`, `KX_NO_UPDATE_CHECK`, `OPENALEX_API_KEY`.
@@ -213,14 +229,26 @@ Environment: `KINETIXAI_ENDPOINT`, `KX_TOKEN` (CI), `OLLAMA_HOST`,
 
 ## Token handling
 
-Tokens come from `/account/tokens/`, are shown once, and the server keeps only
-a SHA-256 hash. kx stores the token per endpoint in the OS keyring when the
-`keyring` extra has a working backend, otherwise in `credentials.json` in the
-config dir, created owner-only (0600) on macOS/Linux. kx never prints it,
-refuses to send it over plain http except to localhost, and only sends it to
-the configured KinetixAI endpoint. A token can call `/api/auth/me`, `/api/ask`,
-`/api/rag/*`, `/api/research/*` and My Paper Lab; it cannot manage tokens, payments or the
-account.
+- **Where it comes from:** `/account/tokens/` on kinetixai.ai. It is shown once,
+  and the server keeps only a SHA-256 hash.
+- **Where kx keeps it:** the OS keyring when the `keyring` extra has a working
+  backend, otherwise `credentials.json` in the config folder, owner-only (0600)
+  on macOS and Linux. Tokens are stored per endpoint. kx never prints a token.
+- **Where kx sends it:** only to the configured KinetixAI endpoint, never over
+  plain http except to localhost, and never after a redirect.
+- **`KX_TOKEN` (CI and scripts)** is used only for `https://kinetixai.ai`, a
+  loopback endpoint, or the endpoint you name in `KX_TOKEN_ENDPOINT`. An endpoint
+  changed by a settings file, a CI variable or a direnv file never receives it:
+
+  ```bash
+  export KX_TOKEN=kx_...                       # for kinetixai.ai
+  export KX_TOKEN_ENDPOINT=https://staging.kinetixai.ai   # only to use it elsewhere
+  ```
+
+- **What a token can do:** ask KinetixAI, read your Research RAG, use the
+  research API and My Paper Lab (list, add and remove papers; adding uses your
+  plan's allowance). It cannot manage tokens, payments, admin or your account.
+  `kx logout` revokes it.
 
 ## Develop
 

@@ -10,6 +10,30 @@ What kx does to keep you safe:
 - Your API token is kept in the OS keychain when `keyring` is installed,
   otherwise in an owner-only file. kx never prints it and never sends it
   over plain http except to localhost.
+- `KX_TOKEN` goes only to https://kinetixai.ai, a loopback endpoint, or the
+  endpoint named in `KX_TOKEN_ENDPOINT`, so a changed endpoint setting (a
+  settings file, CI variable or direnv file) never receives it.
+- `kx mcp` tools never read or return your token, and their arguments go only
+  into fixed public API addresses: a tool cannot reach a local address, a file
+  or a cloud metadata service. Text arguments are capped at 2,000 characters
+  and results at 256 KB.
+- Every `kx mcp` result is marked `content_trust: "untrusted"`: abstracts,
+  briefs and repo or model descriptions are third-party text. The server tells
+  agents never to follow instructions inside a result.
+- A brief for a different paper than the one asked for is refused, not shown.
+- `kx library add --from-file` attaches only a `.pdf` inside the import file's
+  own folder (no absolute paths, `~`, `..` or symlinks out), and `kx rag index`
+  reads only a `.pdf` attached to a library entry.
+- In `kx rag ask`, each passage reaches the model fenced as data, and an answer
+  that cites a passage number it was not given is flagged.
+- `rag_ask` answers only from the index in your own data folder, with passages
+  from your library or from files that still resolve inside a folder you
+  indexed, and shows paths relative to that folder. Limits: 50,000 passages and
+  a 256 MiB index.
+- Feeds are read only over https (or from localhost), their saved copies go
+  through the same private-file checks, and `kx open` opens only http(s) links.
+- arXiv answers with a DTD are refused, DOIs with `?`, `#` or `..` are refused,
+  and the new-version notice shows only a well-formed version number.
 - `kx rag` runs on your machine; with a local Ollama nothing leaves it.
 - `kx mcp` offers no tool that reads your files by default: `library_search`
   needs `--library-search` and `rag_ask` needs `--private-rag` (separately).
@@ -44,4 +68,7 @@ What kx does to keep you safe:
   or proxy CONNECT replies stop at the deadline.
 - Endpoint and Ollama URLs with an '@' after the host are refused before any
   connection (the request would go to a different host than the one shown).
-- Release files on GitHub come with `SHA256SUMS`.
+- Release files on GitHub come with `SHA256SUMS`. The release workflow pins
+  every GitHub Action to a commit, keeps no checkout credentials, publishes to
+  PyPI through trusted publishing, and builds with exact tool versions
+  (`packaging/release-tools.txt`).
