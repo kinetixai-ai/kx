@@ -542,7 +542,7 @@ def test_an_at_after_the_host_is_refused_before_any_connection(value, mock_http,
         assert "D4CANARY" not in res.output, args
         assert not [r for r in seen if r.url.host != "127.0.0.1" and "arxiv" not in str(r.url)
                     and r.url.host not in ("api.semanticscholar.org", "api.openalex.org", "huggingface.co",
-                                           "api.github.com", "export.arxiv.org")], args
+                                           "api.github.com", "export.arxiv.org", "api.crossref.org")], args
         assert not [r for r in seen if r.url.host in ("u", "abc", "localhost", "127.0.0.1")], args
     assert "after the host" in outputs[0]
 
