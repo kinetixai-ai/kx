@@ -544,6 +544,28 @@ def retrieve(question: str, k: int = 5, idx: dict | None = None, use_embeddings:
     return out, mode
 
 
+_STOP = frozenset("""a about above after again all also an and any are as at be been before being below between both but by
+can could did do does doing down during each few for from further had has have having how i if in into is it its
+itself just me more most my no nor not now of off on once only or other our out over own same she should so some
+such than that the their them then there these they this those through to too under until up very was we were what
+whats what's when where which while who whom why will with would you your explain tell show describe give paper
+papers please mean means meaning define definition work works""".split())
+
+
+def _missing_terms(question: str, passages: list[dict]) -> list[str]:
+    """Distinctive words of the question (names like TriShieldRAG) that no passage contains."""
+    words = re.findall(r"[A-Za-z][A-Za-z0-9\-]{3,}", question or "")
+    text = " ".join(((p.get("text") or "") + " " + (p.get("title") or "")) for p in passages).lower()
+    out: list[str] = []
+    for w in words:
+        lw = w.lower()
+        distinctive = any(c.isupper() for c in w[1:]) or any(c.isdigit() for c in w) or len(w) >= 12
+        if lw in _STOP or not distinctive or lw in text or w in out:
+            continue
+        out.append(w)
+    return out[:3]
+
+
 def ask(question: str, k: int = 5, llm: bool = True, model: str | None = None, confined: bool = False) -> dict:
     """Answer from local passages. Uses Ollama for the answer when it is running;
     otherwise returns the passages themselves."""
@@ -581,6 +603,13 @@ def ask(question: str, k: int = 5, llm: bool = True, model: str | None = None, c
     if not passages:
         result["note"] = "No passage in your library matches that question."
         return done(result)
+    missing = _missing_terms(question, passages)
+    if missing:
+        # The best passages do not contain the question's own key words: say so, so that a nearby
+        # paper is not taken for an answer about something that is not in the library.
+        result["missing_terms"] = missing
+        result["note"] = (f"None of the passages mention {', '.join(missing)}: it may not be in your library. "
+                          "Add it (kx library add <arXiv id or PDF>, then kx rag index). Closest passages:")
     if not llm:
         return done(result)
     if not ollama_allowed(cfg, confined):
@@ -590,6 +619,8 @@ def ask(question: str, k: int = 5, llm: bool = True, model: str | None = None, c
         return done(result)
     why: list = []
     installed = ollama.models(url, why=why)
+    if model and model.strip().lower() in ("default", "auto"):
+        model = None  # "--model default" means the configured model
     model = model or cfg["ollama_model"]
     if installed is None:
         result["note"] = (f"{why[0]} Here are the best passages." if why else
