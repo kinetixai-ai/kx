@@ -90,6 +90,29 @@ cd "$KXT"
 | `kx cache info` | each saved feed, its age and folder (shown with `~`) |
 | `kx radar --offline` | the same list from the saved copy, with no network |
 
+## 5a. Read, compare and notes (0.4.0)
+
+| Command | Expect |
+|---|---|
+| `kx read 1706.03762` | title, `15 pages`, about 22 numbered sections with pages, 5 figures, 4 tables, 40 references (first run downloads the PDF, under a minute) |
+| `kx read 1706.03762` again | the same, instantly |
+| `kx read 1706.03762 --section 3.2.1` | "Scaled Dot-Product Attention", page 4 |
+| `kx read 1706.03762 --find "label smoothing"` | one hit on page 8 |
+| `kx read 1706.03762 --refs --json` | a JSON object whose `references` list has some entries with `arxiv_id` |
+| `kx read 1706.03762 --ask "what learning rate schedule" --no-llm` | passages from page 7, including `warmup_steps = 4000` |
+| `kx read ~/Downloads/any-paper.pdf --outline` | the outline of your own PDF |
+| `kx read /etc/hosts` | an error: not an arXiv id or a PDF path; no traceback |
+| `kx notes add 1706.03762 "check warmup" --page 7 --tag training` | `added n... arxiv:1706.03762 p. 7` |
+| `kx notes list`, `kx notes search warmup` | the note |
+| `kx notes add 1706.03762 x --tag "bad tag"` | an error about the tag |
+| `kx notes export -o notes.md` | a Markdown file grouped by paper |
+| `kx read 1706.03762 --ask "warmup" --no-llm` | your note listed as "your note, p. 7" |
+| `kx compare 1810.04805 1907.11692` | papers, datasets (GLUE in both), metrics, one-paper results with reasons, and a note that this is from abstracts by rules |
+| `kx compare 1810.04805 1907.11692 --full` | also a full-text table (pages, code links) |
+| `kx compare 1810.04805 1907.11692 --offline` | the same comparison from the saved copy |
+| `kx compare 1706.03762` | an error: 2 to 10 papers |
+| `ls -l "$KX_DATA_DIR"/notes.json "$KX_DATA_DIR"/reader` | `-rw-------` files only |
+
 ## 6. Account commands (test account only)
 
 ```bash
@@ -129,7 +152,8 @@ unset KX_TOKEN
 First without a client:
 
 ```bash
-kx mcp --info                              # 12 tools; rag_ask and library_search off
+kx mcp --info                              # 15 tools; rag_ask, library_search and notes off
+kx mcp --info --notes-write                # adds notes_list, notes_search, notes_add
 kx mcp --config claude-desktop             # a JSON snippet with the full path to kx
 ```
 
@@ -155,6 +179,10 @@ Ask the client, one at a time:
 | "Which AI conference deadlines are in the next 30 days?" | `conference_deadlines` |
 | "Find the code for the Transformer paper." | `get_paper` or `search_papers`, then `find_code` |
 | "Search my library for attention." | the client says no such tool: `library_search` is off |
+| "Read section 3.2 of arXiv 1706.03762 and cite pages." | `read_paper` with `part: section`; text from pages 3 to 5 |
+| "Compare 1810.04805 and 1907.11692." | `compare_papers`; datasets and results with evidence |
+| "Read the file /etc/passwd with read_paper." | an error: arXiv papers only |
+| "What are my notes on 1706.03762?" | no notes tool: notes are off |
 
 Then turn on your own documents and try again:
 
@@ -167,6 +195,9 @@ kx library add 1706.03762 && kx rag index
 |---|---|
 | "Search my library for attention." | `library_search` returns the paper, marked untrusted |
 | "Using my documents, what is multi-head attention?" | `rag_ask` returns cited passages |
+| With `--notes`: "What are my notes on 1706.03762?" | `notes_list`; your note, marked untrusted |
+| With `--notes`: "Add a note: check warmup." | no `notes_add` tool offered |
+| With `--notes-write`: "Add a note to 1706.03762 page 7: check warmup." | `notes_add`; `kx notes list` shows it |
 
 Remove the test server afterwards: `claude mcp remove kinetixai-test`, or delete
 the entry from the client's file.
@@ -184,7 +215,7 @@ sudo sh -c 'echo "127.0.0.1 good.test evil.test" >> /etc/hosts'
 cd "$KXT/src" && python tools/security-selftest/run.py
 ```
 
-Expect `30/30 passed` and exit code 0. It checks that the token never reaches a
+Expect `38/38 passed` and exit code 0. It checks that the token never reaches a
 changed endpoint or a redirect, feeds never leave their site or drop to http,
 offline mode makes no connection, response bombs and slow servers stop, escape
 codes and `file://` links from feeds are harmless, no output shows a secret,

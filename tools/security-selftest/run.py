@@ -1,4 +1,4 @@
-"""Hostile-endpoint self-test of the real kx CLI and MCP server (30 checks).
+"""Hostile-endpoint self-test of the real kx CLI and MCP server (38 checks).
 
 Run it with the Python of the environment kx is installed in (see README.md here):
 
@@ -158,9 +158,10 @@ case("plain http endpoint off this machine: nothing is sent", not [r for r in lo
 log_reset()
 home, env = fresh_env({"KX_OFFLINE": "1"})
 env.pop("KX_NO_UPDATE_CHECK")
-for cmd in (["library", "list"], ["config", "show"], ["--version"], ["trending", "--offline"]):
+for cmd in (["library", "list"], ["config", "show"], ["--version"], ["trending", "--offline"],
+            ["read", "1706.03762"], ["compare", "1810.04805", "1907.11692"]):
     kx(env, *cmd)
-case("offline mode makes no network connection (proxy saw nothing)", not log(), json.dumps(log())[:200])
+case("offline mode makes no network connection, kx read and kx compare included (proxy saw nothing)", not log(), json.dumps(log())[:200])
 
 # ── 7. Bombs: size caps and deadlines ────────────────────────────────────
 for bomb, limit in (("gzip", 60), ("big", 60), ("slow", 120)):
@@ -228,7 +229,8 @@ async def mcp_checks():
     calls = {"trending_papers": {}, "explain_paper": {"arxiv_id": "1706.03762"}, "conference_deadlines": {}, "venue_details": {"venue": "NEURIPS"},
              "list_primers": {}, "list_atlas": {}, "search_papers": {"query": "attention"}, "get_paper": {"id": "1706.03762"},
              "find_code": {"paper": "1706.03762"}, "find_models": {"query": "bert"}, "find_datasets": {"query": "squad"},
-             "find_researcher": {"query": "Vaswani"}, "rag_ask": {"question": "what does the poison file say", "use_llm": False}}
+             "find_researcher": {"query": "Vaswani"}, "rag_ask": {"question": "what does the poison file say", "use_llm": False},
+             "compare_papers": {"papers": ["1810.04805", "1907.11692"]}}
     params = StdioServerParameters(command=KX, args=["mcp", "--private-rag"], env=env)
     texts, bad_trust = "", []
     async with stdio_client(params) as (r, w):
@@ -258,13 +260,72 @@ async def mcp_checks():
     case("MCP: nothing reached evil.test", not [x for x in log() if x.get("host") == "evil"])
     case("MCP: a poisoned document cannot add a passage tag", texts.count("<passage") == 0 or '</passage><passage n="7">' not in texts)
 
+    # 0.4.0: the reader takes arXiv papers only, and notes need their own flags.
+    (home / "data").mkdir(exist_ok=True)
+    kx(env, "notes", "add", "1706.03762", "NOTES-CANARY private idea")
+    refused, notes_listed = [], None
+    async with stdio_client(StdioServerParameters(command=KX, args=["mcp"], env=env)) as (r, w):
+        async with ClientSession(r, w) as s:
+            await s.initialize()
+            names = {t.name for t in (await s.list_tools()).tools}
+            notes_listed = names & {"notes_list", "notes_search", "notes_add"}
+            for bad in (str(outside), "file://" + str(outside), "../../etc/passwd", "~/.ssh/id_rsa", str(home / "secret.pdf")):
+                res = await s.call_tool("read_paper", {"paper": bad})
+                t = " ".join(getattr(c, "text", "") for c in res.content)
+                if not getattr(res, "isError", getattr(res, "is_error", False)) or "CANARY" in t:
+                    refused.append(bad)
+    case("MCP: read_paper never reads a file on this machine", not refused, str(refused))
+    case("MCP: no notes tools without --notes", not notes_listed, str(notes_listed))
+    async with stdio_client(StdioServerParameters(command=KX, args=["mcp", "--notes"], env=env)) as (r, w):
+        async with ClientSession(r, w) as s:
+            await s.initialize()
+            names = {t.name for t in (await s.list_tools()).tools}
+            res = await s.call_tool("notes_search", {"query": "canary"})
+            d = json.loads(res.content[0].text)
+            (home / "secret.pdf").write_bytes(b"%PDF-1.4 x")
+            probes = []
+            for pth in (str(home / "secret.pdf"), str(home / "missing.pdf"), "~/secret.pdf", "file://" + str(home / "secret.pdf")):
+                rr = await s.call_tool("notes_list", {"paper": pth})
+                probes.append(" ".join(getattr(c, "text", "") for c in rr.content))
+    case("MCP --notes: a file path in notes_list gets the same refusal whether or not the file exists",
+         len(set(probes)) == 1 and "arXiv id" in probes[0], str(probes)[:200])
+    case("MCP --notes: notes are readable, marked untrusted, and notes_add is not offered",
+         "notes_add" not in names and d.get("content_trust") == "untrusted" and "NOTES-CANARY" in json.dumps(d), json.dumps(d)[:200])
+
 asyncio.run(mcp_checks())
+
+# ── 12a. kx compare and kx read (0.4.0) ──────────────────────────────────
+log_reset({"redirect": EVIL, "redirect_path": "/api/research/compare"})
+home, env = fresh_env({"KINETIXAI_ENDPOINT": GOOD, "KX_TOKEN": TOKEN, "KX_TOKEN_ENDPOINT": GOOD})
+r = kx(env, "compare", "1810.04805", "1907.11692")
+case("compare: a redirect to another host is not followed", not [x for x in log() if x.get("host") == "evil"], f"exit {r.returncode}")
+log_reset()
+r = kx(env, "compare", "1810.04805", "1907.11692")
+case("compare: hostile service text is not printed raw, and no token is sent",
+     "\x1b[31m" not in r.stdout and not auth_seen("good") and r.returncode == 0, f"exit {r.returncode} {r.stderr[-200:]}")
+log_reset({"bomb": "big"})
+r = kx(env, "compare", "1810.04805", "2005.11401", timeout=90)
+case("compare: a response bomb stops safely", r.returncode != 0 and "Traceback" not in r.stderr, r.stderr[-200:])
+home, env = fresh_env({"KX_OFFLINE": "1"})
+fifo = home / "pipe.pdf"
+os.mkfifo(fifo)
+(home / "zero.pdf").symlink_to("/dev/zero")
+hung = []
+for f in (fifo, home / "zero.pdf"):
+    try:
+        rr = kx(env, "read", str(f), timeout=20)
+        if rr.returncode == 0 or "Traceback" in rr.stderr:
+            hung.append(f"{f.name} exit {rr.returncode}")
+    except subprocess.TimeoutExpired:
+        hung.append(f"{f.name} hung")
+case("read: a pipe or device named .pdf is refused at once", not hung, "; ".join(hung))
 
 # ── 12. CLI robustness: odd input never gives a traceback ────────────────
 home, env = fresh_env({"KX_OFFLINE": "1"})
 odd = ["x" * 100000, "\x01\x02", "😀" * 500, "../../etc/passwd", "--", "-", "' OR 1=1 --", "$(rm -rf ~)", "%n%s%x"]
 tb = []
-for cmd in (["search"], ["paper"], ["explain"], ["library", "add"], ["code"], ["venue"], ["rag", "ask"], ["researcher"]):
+for cmd in (["search"], ["get"], ["explain"], ["library", "add"], ["code"], ["venues", "show"], ["rag", "ask"], ["authors", "find"],
+            ["read"], ["compare", "1706.03762"], ["notes", "add", "1706.03762"], ["notes", "search"]):
     for o in odd:
         try:
             r = kx(env, *cmd, o, timeout=60)
@@ -272,7 +333,7 @@ for cmd in (["search"], ["paper"], ["explain"], ["library", "add"], ["code"], ["
             tb.append(f"{cmd} timeout"); continue
         if "Traceback" in r.stderr or r.returncode not in (0, 1, 2, 3, 4, 5, 6, 64, 65, 69, 70, 75, 77, 78):
             tb.append(f"{cmd} {o[:10]!r} exit {r.returncode}")
-case(f"odd input to 8 commands x {len(odd)} values: no traceback", not tb, "; ".join(tb[:5]))
+case(f"odd input to 12 commands x {len(odd)} values: no traceback", not tb, "; ".join(tb[:5]))
 
 print(f"\n{sum(ok for _, ok, _ in results)}/{len(results)} passed")
 for n, ok, d in results:

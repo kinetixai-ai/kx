@@ -32,7 +32,7 @@ python3 -m venv ~/.kx-venv
 
 On Windows, in PowerShell: `irm https://kinetixai.ai/install.ps1 | iex`.
 
-The extras are optional: `rag` adds PDF reading for `kx rag`, `mcp` adds the
+The extras are optional: `rag` adds PDF reading for `kx read` and `kx rag`, `mcp` adds the
 MCP server for `kx mcp`, and `keyring` stores your token in the macOS Keychain
 or your OS keyring. `kinetixai[all]` installs all three.
 
@@ -69,6 +69,19 @@ kx rag ask "what is multi-head attention?"
 ```
 
 Nothing here leaves your machine. See [Local library and RAG](library-and-rag.md).
+
+### Read a paper and keep notes
+
+```bash
+kx read 1706.03762                       # outline with sections and pages
+kx read 1706.03762 --section 3.2.1       # one section
+kx read 1706.03762 --ask "what learning rate schedule?"
+kx notes add 1706.03762 "Warmup 4000 steps" --page 7
+kx compare 1810.04805 1907.11692         # two papers side by side
+```
+
+The PDF is read on your machine, and notes stay here. See
+[Read, compare and take notes](reading-comparing-notes.md).
 
 ## 5. Sign in (optional)
 

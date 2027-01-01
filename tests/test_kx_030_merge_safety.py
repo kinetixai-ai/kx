@@ -1,6 +1,6 @@
 """0.3.0 on top of the 0.2.2 hardening: the new KinetixAI tools and feeds keep 0.2.2's rules.
 
-- The six MCP tools that read kinetixai.ai fail closed (isError, nothing sent) when the settings
+- The MCP tools that read kinetixai.ai (six in 0.3.0, seven with compare_papers in 0.4.0) fail closed (isError, nothing sent) when the settings
   file or the endpoint is refused, instead of falling back to the public site.
 - find_researcher reads OpenAlex only, so it is not one of them.
 - library_search and rag_ask stay off unless the server is started with their flags.
@@ -21,10 +21,11 @@ ENDPOINT_ARGS = {
     "venue_details": {"venue": "NeurIPS"},
     "list_primers": {},
     "list_atlas": {},
+    "compare_papers": {"papers": ["1810.04805", "1907.11692"]},  # 0.4.0
 }
 
 
-def test_the_six_kinetixai_tools_are_endpoint_tools():
+def test_the_kinetixai_tools_are_endpoint_tools():
     assert mcp_server.ENDPOINT_TOOLS == set(ENDPOINT_ARGS)
     assert "find_researcher" not in mcp_server.ENDPOINT_TOOLS  # OpenAlex only
 
@@ -32,10 +33,14 @@ def test_the_six_kinetixai_tools_are_endpoint_tools():
 def test_public_tools_and_opt_in_private_tools():
     public = set(mcp_server.tool_names())
     assert set(ENDPOINT_ARGS) | {"find_researcher", "search_papers", "get_paper", "find_code", "find_models",
-                                 "find_datasets"} == public
+                                 "find_datasets", "read_paper", "ask_paper"} == public
     assert "library_search" not in public and "rag_ask" not in public
     assert "library_search" in mcp_server.tool_names(library_search=True)
     assert "rag_ask" in mcp_server.tool_names(private_rag=True)
+    assert not {"notes_list", "notes_search", "notes_add"} & public
+    assert {"notes_list", "notes_search"} <= set(mcp_server.tool_names(notes=True))
+    assert "notes_add" not in mcp_server.tool_names(notes=True)
+    assert "notes_add" in mcp_server.tool_names(notes_write=True)
 
 
 @pytest.mark.parametrize("tool", sorted(ENDPOINT_ARGS))

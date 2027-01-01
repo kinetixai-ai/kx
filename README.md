@@ -67,6 +67,12 @@ kx models 2307.09288                 # models that cite the paper
 kx models whisper --task automatic-speech-recognition --sort likes
 kx datasets "code generation"
 
+# read, compare and take notes (the PDF is read on your machine)
+kx read 1706.03762                   # outline, counts; --section 3.2, --find WORDS, --ask "..."
+kx compare 1810.04805 1907.11692     # datasets, metrics, results side by side; --full
+kx notes add 1706.03762 "Warmup 4000 steps" --page 7 --tag training
+kx notes search warmup && kx notes export -o notes.md
+
 # local library (JSON in your data dir; works offline)
 kx library add 2205.14135 2106.09685 --pdf --tag attention
 kx library add ~/Downloads/notes.pdf
@@ -88,7 +94,7 @@ kx ask "What is RLVR?"
 kx logout                            # revokes the token and forgets it
 ```
 
-Every command takes `--json`, placed after the command (`kx search "rope" --json`,
+Every command takes `--json` (`kx notes export` uses `--format json`), placed after the command (`kx search "rope" --json`,
 not `kx --json search`): ASCII-safe JSON on stdout, errors on stderr.
 
 KinetixAI data comes from versioned feeds on kinetixai.ai, kept on your machine
@@ -152,6 +158,10 @@ leaves a file it cannot parse untouched. For Open WebUI, use mcpo:
 | `get_paper` | One paper's metadata and abstract, by arXiv id or DOI | arXiv, OpenAlex, Crossref | Yes |
 | `find_code` | The official repo and popular GitHub implementations | GitHub | Yes |
 | `find_models`, `find_datasets` | Hugging Face models and datasets for a query or paper | Hugging Face | Yes |
+| `compare_papers` | 2 to 10 arXiv papers side by side, with evidence | KinetixAI compare | Yes |
+| `read_paper`, `ask_paper` | One part of an arXiv paper's full text, or the passages that answer a question | arXiv, read on your machine | Yes |
+| `notes_list`, `notes_search` | Your own notes | Your machine | No: `--notes` |
+| `notes_add` | Add a note when you ask | Your machine | No: `--notes-write` |
 | `library_search` | Entries of your own kx library | Your machine | No: `--library-search` |
 | `rag_ask` | Cited passages (and a local answer) from your own documents | Your machine | No: `--private-rag` |
 
@@ -160,14 +170,15 @@ Results from kinetixai.ai carry `as_of` (when the data is from) and `sources`.
 ### What an agent can and cannot reach
 
 - **By default, nothing from your machine.** No file name, title, path or
-  document text reaches the agent until you turn on `--library-search` or
-  `--private-rag`. Each flag turns on one tool only.
+  document text reaches the agent until you turn on `--library-search`,
+  `--private-rag` or `--notes`. `read_paper` and `ask_paper` read arXiv papers
+  only, never a file on your machine.
 - **Never your token.** No tool reads or returns it, and tool errors never
   include file paths or kx's folders.
 - **Only fixed public hosts.** Tool arguments go into fixed API addresses;
   a tool cannot be pointed at a local address, a file or a cloud metadata
   service.
-- **The KinetixAI endpoint you trust.** The six KinetixAI tools fail closed
+- **The KinetixAI endpoint you trust.** The seven KinetixAI tools fail closed
   (an error, nothing sent) when your settings file or endpoint is refused;
   they never fall back to the public site silently.
 - **Your documents stay local.** With `--private-rag`, kx never sends document

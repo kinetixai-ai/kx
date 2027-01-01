@@ -68,6 +68,16 @@ Without Ollama you get the best passages with their sources.
 Still, a document can contain text written to mislead a model. Index documents you
 trust.
 
+### Papers you read, and your notes
+
+`kx rag index` also adds the full text of arXiv papers you opened with
+`kx read` (not those only an agent read), and your notes from `kx notes` (one
+document per paper). So
+`kx rag ask` can answer from whole papers and from what you wrote. A local PDF
+you only opened with `kx read` is not added; add it to the library or index
+its folder. Agents using `rag_ask` never get your notes; see
+[Read, compare and take notes](reading-comparing-notes.md).
+
 ### What is indexed, and what never is
 
 - For a library entry: its title, abstract and attached `.pdf`. Nothing else

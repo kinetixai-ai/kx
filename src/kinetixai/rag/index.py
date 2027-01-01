@@ -39,6 +39,7 @@ SYSTEM = (
 )
 # Text that could pass for a passage header inside a document.
 _FAKE_HEADER = re.compile(r"(?m)^\s*\[\d{1,3}\]\s*\(")
+_CITE_LIKE = re.compile(r"\[(\d{1,4}(?:\s*[,;\u2013-]\s*\d{1,4})*)\]")
 
 
 def _escape(text: str) -> str:
@@ -51,6 +52,8 @@ def _fence(p: dict) -> str:
     """One passage for the prompt: its number and source in the tag, its text escaped and with anything
     that looks like a passage header neutralised, so one document cannot pose as another."""
     text = _FAKE_HEADER.sub(lambda m: m.group(0).replace("[", "(", 1).replace("]", ")", 1), _escape(p["text"]))
+    # A paper's own reference markers ([3], [4, 7]) would read as citations of passages 3, 4 and 7.
+    text = _CITE_LIKE.sub(lambda m: "(ref " + m.group(1) + ")", text)
     where = _escape(f"{p['title']}{', p. ' + str(p['page']) if p.get('page') else ''}").replace('"', "&quot;")
     return f'<passage n="{p["n"]}" source="{where}">\n{text}\n</passage>'
 
@@ -213,6 +216,12 @@ def _allowed(doc: dict, roots: list[Path], lib: dict[str, str | None] | None = N
     indexed, so a symlink swapped in after indexing, or an edited index,
     cannot point it at other files."""
     kind, path = doc.get("kind"), doc.get("path")
+    if kind == "reader":
+        # Public arXiv text read with `kx read`: an arxiv: key, no path, and (checked per passage in
+        # retrieve) text that is in the saved reading of that paper's saved PDF.
+        return doc.get("key") if str(doc.get("key") or "").startswith("arxiv:") and not path else False
+    if kind == "notes":
+        return False  # notes reach an agent only through the --notes tools
     if kind == "library":
         key = doc.get("key")
         if lib is None or key not in lib or (lib[key] or None) != (path or None):
@@ -230,6 +239,67 @@ def _allowed(doc: dict, roots: list[Path], lib: dict[str, str | None] | None = N
         if real.is_relative_to(root):
             return real.relative_to(root).as_posix()
     return False
+
+
+def _reader_doc(key) :
+    """The saved reading of an arXiv paper, if it is genuine (its saved PDF, read by the user)."""
+    from .. import reader
+    if not isinstance(key, str) or not key.startswith("arxiv:"):
+        return None
+    doc = reader._load_cached(key)
+    if (doc is None or doc.key != key or key != f"arxiv:{doc.arxiv_id}" or doc.by_agent
+            or not reader._matches_saved_pdf(doc)):
+        return None
+    return doc
+
+
+def _reader_passages(key) -> set | None:
+    doc = _reader_doc(key)
+    if doc is None:
+        return None
+    return {(i + 1, piece) for i, t in enumerate(doc.pages) if t.strip() for piece in chunk(t)}
+
+
+def _reader_docs(warnings: list[str]) -> dict:
+    """{key: (title, [(page, text)])} for arXiv papers the user read with `kx read` (saved full text).
+    Papers only an agent read, and local files, stay out."""
+    from .. import reader
+    out: dict = {}
+    folder = reader.cache_dir()
+    if not folder.is_dir():
+        return out
+    skipped = 0
+    for f in sorted(folder.glob("arxiv_*.json"))[:5000]:
+        try:
+            raw = json.loads(config.read_private_bytes(f, 64 * 1024 * 1024).decode("utf-8"))
+            key = raw.get("key") if isinstance(raw, dict) else None
+        except (OSError, ValueError, UnicodeDecodeError, config.UnsafeFile):
+            continue
+        if not isinstance(key, str) or reader._cache_path(key) != f:
+            continue
+        doc = _reader_doc(key)
+        if doc is None:
+            skipped += 1
+            continue
+        out[doc.key] = (doc.title or doc.key, [(i + 1, t) for i, t in enumerate(doc.pages) if t.strip()])
+    if skipped:
+        warnings.append(f"left out {skipped} saved reading(s) read only by an agent or no longer matching their PDF")
+    return out
+
+
+def _notes_docs(warnings: list[str]) -> dict:
+    from .. import notes as notes_mod
+    try:
+        items = notes_mod.load()
+    except notes_mod.NotesError as exc:
+        warnings.append(f"notes were not indexed: {exc}")
+        return {}
+    out: dict = {}
+    for n in items:
+        text = " ".join(x for x in (n.get("quote"), n.get("text"), " ".join("#" + t for t in n.get("tags") or [])) if x)
+        if text:
+            out.setdefault(n["paper"], []).append((n.get("page"), text))
+    return out
 
 
 class _Skip(Exception):
@@ -327,6 +397,7 @@ def build(extra_paths: list[str] | None = None, embeddings: bool | None = None,
                     return
                 chunks.append({"doc": di, "page": page, "text": piece})
 
+    read_docs = _reader_docs(warnings)  # papers read with `kx read`: key -> (title, pages)
     for e in library.load():
         head = ". ".join(x for x in [e.get("title") or "", e.get("abstract") or ""] if x)
         pages: list[tuple[int | None, str]] = [(None, head)] if head else []
@@ -346,7 +417,19 @@ def build(extra_paths: list[str] | None = None, embeddings: bool | None = None,
                 warnings.append(str(exc))
             except Exception as exc:
                 warnings.append(f"skipped PDF for {e['key']} ({exc.__class__.__name__})")
+        if not pdf and e["key"] in read_docs:
+            pages += read_docs.pop(e["key"])[1]  # the full text kx read for this entry
+        else:
+            read_docs.pop(e["key"], None)
         add_doc({"key": e["key"], "title": e.get("title") or e["key"], "path": pdf, "kind": "library"}, pages)
+
+    for key, (title, pages) in read_docs.items():
+        # Open arXiv papers read with `kx read` (public text), not in the library.
+        add_doc({"key": key, "title": title, "path": None, "kind": "reader"}, pages)
+
+    for key, pages in _notes_docs(warnings).items():
+        # Your notes, one document per paper. Never returned to an agent (see _allowed).
+        add_doc({"key": "notes:" + key, "title": f"Your notes on {key}", "path": None, "kind": "notes"}, pages)
 
     for f, real in _scan(paths, warnings):
         try:
@@ -486,11 +569,18 @@ def retrieve(question: str, k: int = 5, idx: dict | None = None, use_embeddings:
                 roots.append(Path(r).resolve())
             except (OSError, RuntimeError):
                 pass
+        genuine: dict[int, set] = {}
         for di, d in enumerate(docs):
             v = _allowed(d, roots, lib)
+            if v is not False and d.get("kind") == "reader":
+                g = _reader_passages(d.get("key"))
+                if g is None:
+                    continue  # no saved reading of that paper's saved PDF: an edited or copied index
+                genuine[di] = g
             if v is not False:
                 shown[di] = v
-        keep = [i for i, c in enumerate(chunks) if c.get("doc") in shown]
+        keep = [i for i, c in enumerate(chunks) if c.get("doc") in shown
+                and (c.get("doc") not in genuine or (c.get("page"), c.get("text")) in genuine[c["doc"]])]
         if not keep:
             raise RagError("no indexed passage passed the checks for agents (each must be a file inside a folder "
                            "you indexed, or an entry of your own library); files may have moved or the index "

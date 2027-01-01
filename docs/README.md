@@ -10,6 +10,7 @@ in your AI agent (over MCP).
 | [Test kx from scratch](testing-from-scratch.md) | Check a new kx build end to end on a clean machine, step by step, with expected results |
 | [Command reference](cli-reference.md) | Look up every command, option, environment variable and exit code |
 | [MCP guide](mcp.md) | Connect kx to Claude, Cursor, Cline, Continue, Goose, OpenHands, Open WebUI or Antigravity |
+| [Read, compare and take notes](reading-comparing-notes.md) | Read a whole paper in the terminal, compare papers, and keep notes next to them |
 | [Local library and RAG](library-and-rag.md) | Keep papers on your machine and ask questions about your own documents |
 | [Security model](security.md) | Understand what kx protects, how, and how to test it yourself |
 | [Troubleshooting](troubleshooting.md) | Fix a problem, or collect what a bug report needs |

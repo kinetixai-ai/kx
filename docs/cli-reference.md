@@ -1,7 +1,10 @@
 # Command reference
 
 Every command, grouped by what it is for. Each takes `--help` and `--json`
-(machine-readable output on stdout; messages stay on stderr).
+(machine-readable output on stdout; messages stay on stderr), except
+`kx notes export`, which takes `--format json`. Short options are per command:
+on `kx read`, `-f` is `--find` and `-k` the number of passages; on
+`kx notes export`, `-f` is `--format`; on `kx notes add`, `-k` is `--kind`.
 
 ## Papers, code and people (public sources)
 
@@ -66,6 +69,28 @@ kx ask "how does speculative decoding work?"
 kx lab add https://arxiv.org/abs/2005.11401 --open
 ```
 
+## Read, compare and take notes (on your machine)
+
+| Command | What it does |
+|---|---|
+| `kx read PAPER` | Title, counts, outline and your notes count for an arXiv paper or a local PDF. The full text is read on your machine and saved. |
+| `kx read PAPER --outline` / `--page 3-5` / `--section 3.2` / `--find WORDS` / `--figures` / `--refs` | One view of the paper. |
+| `kx read PAPER --ask QUESTION [-k N] [--no-llm] [--model NAME]` | The best passages of the paper and your notes on it, with pages; a local Ollama answer unless `--no-llm`. |
+| `kx compare PAPER PAPER... [--full]` | 2 to 10 arXiv papers side by side: datasets, metrics, comparable and unpaired results, with evidence. `--full` adds a full-text look from your machine. |
+| `kx notes add PAPER [TEXT] [--page N] [--quote Q] [--tag T] [--kind K]` | Add a note, highlight, question or todo. |
+| `kx notes list [PAPER] [--tag T] [--kind K]` / `kx notes search WORDS [--paper P]` / `kx notes show ID` | Find notes. |
+| `kx notes edit ID [TEXT] [--tag T] [--page N] [--kind K]` / `kx notes rm ID` | Change or remove one. |
+| `kx notes export [PAPER] [-f md\|json] [-o FILE]` | Export, grouped by paper in page order. |
+
+`kx read` and `kx compare` also take `--refresh`, `--offline` and `--json`.
+See [Read, compare and take notes](reading-comparing-notes.md).
+
+```bash
+kx read 1706.03762 --section 3.2.1
+kx compare 1810.04805 1907.11692 --full
+kx notes add 1706.03762 "Warmup 4000 steps" --page 7 --tag training
+```
+
 ## Local library and RAG (on your machine)
 
 | Command | What it does |
@@ -73,7 +98,7 @@ kx lab add https://arxiv.org/abs/2005.11401 --open
 | `kx library add REF... [--pdf] [--copy] [-t TAG] [--from-file FILE]` | Add papers by id, link or DOI, or import a JSON file. `--pdf` downloads the open PDF for `kx rag`. |
 | `kx library list` / `kx library search WORDS` / `kx library remove REF` | Look through or edit the library. |
 | `kx library export [-f bibtex\|apa\|json] [-o FILE]` | Export it. |
-| `kx rag index [-p PATH]... [--forget PATH] [--no-embeddings]` | Build the local search index from the library and any folders you add. |
+| `kx rag index [-p PATH]... [--forget PATH] [--no-embeddings]` | Build the local search index from the library, papers you read with `kx read`, your notes, and any folders you add. |
 | `kx rag ask QUESTION [--no-llm] [-m MODEL]` | Answer from your own documents with cited passages (a local Ollama writes the answer; `--no-llm` gives passages only). |
 | `kx rag status` | What is indexed. |
 
@@ -83,9 +108,9 @@ See [Local library and RAG](library-and-rag.md).
 
 | Command | What it does |
 |---|---|
-| `kx mcp [--private-rag] [--library-search]` | Run the MCP server on stdio (your agent starts it). |
+| `kx mcp [--private-rag] [--library-search] [--notes\|--notes-write]` | Run the MCP server on stdio (your agent starts it). |
 | `kx mcp --info` | The tools it offers and whether the MCP package is installed. |
-| `kx mcp --config CLIENT [--write [--file PATH]] [--private-rag] [--library-search]` | Print, or add, the config for a client. |
+| `kx mcp --config CLIENT [--write [--file PATH]] [--private-rag] [--library-search] [--notes\|--notes-write]` | Print, or add, the config for a client. |
 
 See the [MCP guide](mcp.md).
 
@@ -106,7 +131,7 @@ See the [MCP guide](mcp.md).
 | `KX_TOKEN` | A token for CI and scripts. Used only for `https://kinetixai.ai`, a loopback endpoint, or the endpoint in `KX_TOKEN_ENDPOINT`. Never written anywhere. |
 | `KX_TOKEN_ENDPOINT` | The one other endpoint `KX_TOKEN` may be sent to. |
 | `KX_CONFIG_DIR`, `KX_DATA_DIR` | Where settings and tokens, and the library, index and saved feeds, live. |
-| `KX_OFFLINE=1` | No network at all: saved copies only, and no new-version check. |
+| `KX_OFFLINE=1` | No network at all: saved copies only, and no new-version check. Also applies to the `read_paper`, `ask_paper` and `compare_papers` MCP tools. |
 | `KX_NO_KEYRING=1` | Keep the token in the owner-only file, not the OS keyring. |
 | `KX_NO_UPDATE_CHECK=1` | No daily new-version notice (it is also off in CI and when not in a terminal). |
 | `KX_NON_INTERACTIVE=1` | Never prompt. |

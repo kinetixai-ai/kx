@@ -170,6 +170,9 @@ jobs:
           "$BIN" library add --from-file tests/fixtures/papers.json
           "$BIN" rag index --no-embeddings
           "$BIN" rag ask "low rank adaptation" --no-llm
+          python tests/fixtures/make_pdf.py fixture.pdf
+          "$BIN" read fixture.pdf --outline
+          "$BIN" read fixture.pdf --find recall --json > /dev/null
           python packaging/mcp_smoke.py "$BIN" mcp
           mkdir -p out
           cp "$BIN" "out/${{ matrix.asset }}"
