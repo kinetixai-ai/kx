@@ -107,3 +107,23 @@ def test_cloud_answer_model_needs_permission(monkeypatch):
     monkeypatch.setattr(ollama, "chat", lambda *a, **k: (_ for _ in ()).throw(AssertionError("sent to the cloud")))
     res = rag.ask("lora", model="gemma4:31b-cloud")
     assert res["answer"] is None and "cloud" in res["note"] and res["local"] is True
+
+
+def test_client_configs_carry_the_data_folder_and_site(monkeypatch, tmp_path):
+    import json
+    from kinetixai import mcp_server
+    monkeypatch.setenv("KX_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("KINETIXAI_ENDPOINT", "https://staging.kinetixai.ai")
+    monkeypatch.setenv("KX_TOKEN", "kx_secret_value")
+    snip = json.loads(mcp_server.config_snippet("claude-desktop", cmd="/bin/kx")["snippet"])
+    env = snip["mcpServers"]["kinetixai"]["env"]
+    assert env["KX_DATA_DIR"] == str((tmp_path / "data").resolve()) and env["KINETIXAI_ENDPOINT"].startswith("https://staging")
+    assert "KX_TOKEN" not in env
+    cc = mcp_server.config_snippet("claude-code", cmd="/bin/kx")["snippet"]
+    assert cc.startswith("claude mcp add --env ") and " --transport stdio --scope user kinetixai -- /bin/kx mcp" in cc
+    assert "kx_secret_value" not in cc
+    f = tmp_path / "c.json"
+    f.write_text(json.dumps({"mcpServers": {"kinetixai": {"command": "x", "env": {"MINE": "1"}}}}))
+    mcp_server.write_config("cursor", f, cmd="/bin/kx")
+    got = json.loads(f.read_text())["mcpServers"]["kinetixai"]["env"]
+    assert got["MINE"] == "1" and "KX_DATA_DIR" in got
