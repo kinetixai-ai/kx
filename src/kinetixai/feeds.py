@@ -65,6 +65,31 @@ def _require_https(ep: str) -> None:
 
 
 CACHE_CAP = 16 * 1024 * 1024
+# A feed download is small: it must finish in this many seconds in total, however slowly a server
+# drips bytes.
+FEED_DEADLINE = 60.0
+
+
+def _origin(url) -> tuple:
+    u = httpx.URL(str(url))
+    return (u.scheme, u.host, u.port)
+
+
+def _feed_client(ep: str) -> httpx.Client:
+    """The client feeds are fetched with: direct (no proxy) for a loopback endpoint, a total deadline,
+    and every request, redirects included, kept to the endpoint's own scheme, host and port, so a
+    redirect can never take kx to another site or down to plain http."""
+    from .urls import is_loopback
+    home = _origin(ep)
+
+    def same_site(request: httpx.Request) -> None:
+        if _origin(request.url) != home:
+            raise net.SourceError(SOURCE, f"the feed tried to move to another address ({request.url.scheme}://"
+                                          f"{request.url.host}); kx does not follow it.")
+
+    c = net.client(headers={"Accept": "application/json"}, direct=is_loopback(ep), deadline=FEED_DEADLINE)
+    c.event_hooks = {"request": [same_site], "response": list(c.event_hooks.get("response", []))}
+    return c
 
 
 def _read_cache(kind: str, endpoint: str) -> tuple[dict | None, dict]:
@@ -169,10 +194,8 @@ def get(kind: str, *, endpoint: str | None = None, offline: bool = False, refres
         raise FeedError(f"no saved copy of the {kind} feed yet. Run it once online.")
 
     own = client is None
-    from .urls import is_loopback
     _require_https(ep)
-    # A loopback (development) endpoint is reached directly, never through a proxy.
-    c = client or net.client(headers={"Accept": "application/json"}, direct=is_loopback(ep))
+    c = client or _feed_client(ep)
     try:
         headers = {"If-None-Match": info["etag"]} if (cached is not None and info.get("etag")) else {}
         try:
@@ -301,9 +324,8 @@ def research(which: str, *, endpoint: str | None = None, offline: bool = False, 
             raise FeedError("no saved copy of the research status yet. Run it once online.")
         return None
     own = client is None
-    from .urls import is_loopback
     _require_https(ep)
-    c = client or net.client(headers={"Accept": "application/json"}, direct=is_loopback(ep))
+    c = client or _feed_client(ep)
     try:
         try:
             r = net.request(c, "GET", ep + path, source=SOURCE, allow_404=True, retries=1)

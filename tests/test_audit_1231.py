@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 
 import pytest
@@ -299,3 +300,64 @@ def test_a_result_that_cannot_fit_is_an_error_not_a_false_label(monkeypatch):
     monkeypatch.setattr(services, "get_paper", lambda ident: {f"k{i}": "v" * 900 for i in range(400)})
     err, out = _call(mcp_server.build_server(), "get_paper", {"id": "1706.03762"})
     assert err and "larger than" in json.dumps(out)
+
+
+# ── Round 2: dynamic penetration test findings (1 Jan 2027) ────────────────
+
+def test_feed_client_refuses_a_hop_to_another_site():
+    import httpx
+    from kinetixai import net
+    c = feeds._feed_client("https://kinetixai.ai")
+    for url in ("https://evil.example/data/v1/papers.json", "http://kinetixai.ai/data/v1/papers.json",
+                "https://kinetixai.ai:8443/data/v1/papers.json"):
+        with pytest.raises(net.SourceError):
+            for hook in c.event_hooks["request"]:
+                hook(httpx.Request("GET", url))
+    for hook in c.event_hooks["request"]:
+        hook(httpx.Request("GET", "https://kinetixai.ai/data/v1/venues.json"))  # same site: fine
+
+
+def test_control_characters_never_reach_the_terminal():
+    from kinetixai import output
+    s = "ok\x1b[31mred\x07\x08\r\x9bx\ttab\nline"
+    assert output.clean(s) == "ok[31mredx\ttab\nline"
+    assert not any(ch in output.escape(s) for ch in "\x1b\x07\x08\r\x9b")
+    assert "\t" in output.clean(s) and "\n" in output.clean(s)
+
+
+def test_home_folder_is_shown_as_tilde(monkeypatch, tmp_path):
+    from kinetixai import output
+    monkeypatch.setattr(output.Path if hasattr(output, "Path") else __import__("pathlib").Path, "home", classmethod(lambda cls: tmp_path))
+    assert output.tidy_path(tmp_path / "cfg" / "config.json") == "~/cfg/config.json"
+    assert output.tidy_path("/etc/kx") == "/etc/kx"
+    assert output.tidy_path(str(tmp_path) + "x/a") == str(tmp_path) + "x/a"  # a sibling folder is not home
+
+
+def test_feed_sources_as_plain_strings_do_not_crash():
+    from kinetixai import output
+    assert output._source_names(["arXiv", {"name": "OpenAlex"}, 3, None, {"x": 1}]) == ["arXiv", "OpenAlex"]
+    assert output._source_names("not a list") == []
+
+
+def test_an_overlong_argument_is_refused_without_echo(monkeypatch, capsys):
+    monkeypatch.setattr(sys, "argv", ["kx", "search", "x" * (cli.MAX_ARG_CHARS + 1)])
+    with pytest.raises(SystemExit) as e:
+        cli.main()
+    err = capsys.readouterr().err
+    assert e.value.code == 2 and "longer than" in err and "x" * 100 not in err
+
+
+def test_unexpected_errors_are_one_line_not_a_traceback(monkeypatch):
+    def boom(*a, **k):
+        raise KeyError("surprise")
+    monkeypatch.setattr(library, "load", boom)
+    res = runner.invoke(cli.app, ["library", "list"])
+    assert res.exit_code == 1 and "unexpected problem" in res.output and "Traceback" not in res.output
+    monkeypatch.setenv("KX_DEBUG", "1")
+    res = runner.invoke(cli.app, ["library", "list"])
+    assert isinstance(res.exception, KeyError)
+
+
+def test_a_too_long_file_name_is_a_clean_error(tmp_path):
+    res = runner.invoke(cli.app, ["library", "add", "\U0001F600" * 500])
+    assert res.exit_code in (1, 2) and "Traceback" not in res.output

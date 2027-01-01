@@ -75,6 +75,7 @@ def _client(endpoint: str | None = None) -> httpx.Client:
 
 
 API_MAX_BYTES = 16 * 1024 * 1024  # a KinetixAI API answer
+MAX_ARG_CHARS = 8192              # any one command-line argument
 API_DEADLINE = 300.0              # seconds in total for one API call
 
 
@@ -100,6 +101,21 @@ def handled(fn):
             raise typer.Exit(code=exitcodes.USAGE)
         except (library.LibraryError, rag_index.RagError, MissingExtra) as exc:
             output.error(str(exc))
+            raise typer.Exit(code=exitcodes.ERROR)
+        except httpx.InvalidURL:
+            output.error("that input cannot be used in a web address (too long or not valid).")
+            raise typer.Exit(code=exitcodes.USAGE)
+        except OSError as exc:
+            # Only the reason, never the (possibly long or private) file name.
+            output.error(f"could not use that file or name: {exc.strerror or type(exc).__name__}.")
+            raise typer.Exit(code=exitcodes.ERROR)
+        except (typer.Exit, typer.Abort, KeyboardInterrupt, SystemExit):
+            raise
+        except Exception as exc:  # noqa: BLE001 - the last resort: one line, never a traceback
+            if hasattr(exc, "exit_code") or os.environ.get("KX_DEBUG", "").strip() not in ("", "0"):
+                raise  # typer/click usage errors keep their own message and code
+            output.error(f"kx hit an unexpected problem ({type(exc).__name__}). Run it again with "
+                         "KX_DEBUG=1 to see details, and `kx diagnostics` for a bug report.")
             raise typer.Exit(code=exitcodes.ERROR)
     return wrapper
 
@@ -881,7 +897,7 @@ def cache_info(json_out: bool = JSON) -> None:
                                  f"  saved {r['saved_at']}" + ("  [yellow]stale[/yellow]" if r["stale"] else ""))
         else:
             output.console.print(f"{r['feed']:8} [dim]not saved yet[/dim]")
-    output.console.print(f"[dim]{feeds.cache_dir()}[/dim]")
+    output.console.print(f"[dim]{output.escape(output.tidy_path(feeds.cache_dir()))}[/dim]")
 
 
 @cache_app.command("clear")
@@ -1115,7 +1131,7 @@ def rag_index_cmd(
         mode = f"BM25 + {summary['embeddings']} embeddings" if summary["embeddings"] else "BM25 keyword search"
         output.console.print(f"[green]Indexed[/green] {summary['documents']} documents, "
                              f"{summary['chunks']} chunks ({mode}).")
-        output.console.print(f"[dim]{summary['index']}. Stored on this machine only.[/dim]")
+        output.console.print(f"[dim]{output.escape(output.tidy_path(summary['index']))}. Stored on this machine only.[/dim]")
 
 
 @rag_app.command("ask")
@@ -1158,7 +1174,7 @@ def rag_status(json_out: bool = JSON) -> None:
         output.console.print(f"{data['documents']} documents, {data['chunks']} chunks, built {data['built_at']}"
                              + (f", embeddings {data['embed_model']}" if data["embed_model"] else ", BM25 only"))
         for p in data["paths"]:
-            output.console.print(f"  [dim]{p}[/dim]")
+            output.console.print(f"  [dim]{output.escape(output.tidy_path(p))}[/dim]")
 
 
 # ── MCP ───────────────────────────────────────────────────────────────────
@@ -1264,7 +1280,7 @@ def config_show(json_out: bool = JSON) -> None:
         return
     for k, v in config.display(cfg).items():
         output.console.print(f"{k} = {v}")
-    output.console.print(f"[dim]{config.config_path()}[/dim]")
+    output.console.print(f"[dim]{output.escape(output.tidy_path(config.config_path()))}[/dim]")
 
 
 @config_app.command("get")
@@ -1300,7 +1316,7 @@ def config_set(key: str = typer.Argument(..., metavar="KEY"), value: str = typer
     if json_out:
         output.emit_json({key: shown, "path": str(path)})
     else:
-        output.console.print(f"[green]set[/green] {key} = {shown}  [dim]{path}[/dim]", soft_wrap=True)
+        output.console.print(f"[green]set[/green] {key} = {shown}  [dim]{output.escape(output.tidy_path(path))}[/dim]", soft_wrap=True)
 
 
 # ── helpers ───────────────────────────────────────────────────────────────
@@ -1353,6 +1369,11 @@ def main() -> None:
     if "--" in args:
         args = args[: args.index("--")]
     output.JSON_ERRORS = "--json" in args
+    long = next((i for i, a in enumerate(args) if len(a) > MAX_ARG_CHARS), None)
+    if long is not None:
+        # Refused before any work, and not echoed back.
+        output.error(f"argument {long + 1} is longer than {MAX_ARG_CHARS} characters.")
+        raise SystemExit(exitcodes.USAGE)
     try:
         app()
     except SystemExit as exc:

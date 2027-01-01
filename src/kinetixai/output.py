@@ -7,10 +7,24 @@ from __future__ import annotations
 
 import functools
 import json
+import re
 import sys
 
 from rich.console import Console
-from rich.markup import escape
+from rich.markup import escape as _rich_escape
+
+# Control characters (escape sequences, bells, carriage returns, C1 codes) in text from feeds, papers,
+# repos or the site would let that text move the cursor, recolour or rewrite what the terminal shows.
+# Every value kx prints goes through escape(), which drops them (newlines and tabs stay).
+_CONTROLS = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+
+
+def clean(text) -> str:
+    return _CONTROLS.sub("", str(text))
+
+
+def escape(text) -> str:
+    return _rich_escape(clean(text))
 from rich.table import Table
 
 from .models import Paper, Researcher
@@ -252,11 +266,11 @@ def doctor(ch: dict) -> None:
 
     print_(f"[bold]kx {ch['kx']}[/bold]")
     py = ch["python"]
-    print_(f"  Python      {py['version']}  {mark(py['ok'])}  [dim]{escape(py['executable'])}[/dim]")
+    print_(f"  Python      {py['version']}  {mark(py['ok'])}  [dim]{escape(tidy_path(py['executable']))}[/dim]")
     o = ch["os"]
     print_(f"  OS          {o['system']} {o['release']} ({o['machine']})")
     for k, v in ch["paths"].items():
-        print_(f"  {k:<11} [dim]{escape(str(v))}[/dim]")
+        print_(f"  {k:<11} [dim]{escape(tidy_path(v))}[/dim]")
     print_(f"  Endpoint    {escape(ch['endpoint'])}")
     a = ch["auth"]
     print_(f"  Token       {mark(a['signed_in_token'])} {('(' + a['token_source'] + ')') if a['token_source'] else ''}"
@@ -290,10 +304,34 @@ def _when(iso: str | None) -> str:
     return iso.replace("T", " ")[:16] + (" UTC" if "T" in iso else "")
 
 
+def tidy_path(p) -> str:
+    """A path for people to read, with the home folder shown as ~ (it holds the user name, and
+    doctor or config output is often pasted into bug reports). --json keeps the exact path."""
+    from pathlib import Path
+    s = str(p)
+    try:
+        home = str(Path.home())
+    except (RuntimeError, OSError):
+        return s
+    if home and home != "/" and (s == home or s.startswith(home.rstrip("/\\") + ("\\" if "\\" in home else "/"))):
+        return "~" + s[len(home):]
+    return s
+
+
+def _source_names(sources) -> list[str]:
+    """Source names from a feed, whether it lists them as objects or as plain strings."""
+    out = []
+    for s in sources if isinstance(sources, list) else []:
+        name = s.get("name") if isinstance(s, dict) else s if isinstance(s, str) else None
+        if name:
+            out.append(clean(name))
+    return out
+
+
 def asof(res: dict) -> None:
     """One line on stderr: how old the data is and where it came from."""
     f = res.get("freshness") or {}
-    names = ", ".join(s.get("name", "") for s in res.get("sources") or [] if s.get("name"))
+    names = ", ".join(_source_names(res.get("sources")))
     age = f.get("age_hours")
     when = f.get("as_of") or res.get("as_of")
     if res.get("refresh_hours") is None:  # a catalogue: show when it was last updated
@@ -555,7 +593,7 @@ def research_status(res: dict) -> None:
         console.print(f"  data from     {(_when(r['data_fetched_at']) if r.get('data_fetched_at') else 'none yet')}")
         console.print(f"  last success  {(_when(r['last_success_at']) if r.get('last_success_at') else 'none yet')}")
         console.print(f"  next check    {(_when(r['next_check_after']) if r.get('next_check_after') else 'none yet')}")
-        names = ", ".join(s["name"] for s in r.get("sources") or [] if s.get("name"))
+        names = ", ".join(_source_names(r.get("sources")))
         if names:
             console.print(f"  sources       {escape(names)}", soft_wrap=True)
     every = next((r.get("every_hours") for r in res["feeds"] if r.get("every_hours")), None)
