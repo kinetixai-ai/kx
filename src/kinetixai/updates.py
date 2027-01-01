@@ -78,7 +78,7 @@ def latest(client: httpx.Client | None = None, now: float | None = None) -> str 
         if own:
             c.close()
     try:
-        config.write_text_atomic(path, json.dumps({"checked_at": now, "latest": found or _clean(state.get("latest"))}))
+        config.write_text_atomic(path, json.dumps({"checked_at": now, "latest": found or _clean(state.get("latest"))}), private=True)
     except OSError:
         pass
     return found or _clean(state.get("latest"))

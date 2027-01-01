@@ -1,0 +1,58 @@
+"""Fixes from the founder's MacBook test of 0.3.0 (1 Jan 2027).
+
+- Feed caches were written with the umask's mode, so the next read "made X private" with a warning.
+- Deadlines printed the UTC moment with the venue's zone label (ACL 23:59 AoE showed as 11:59 AoE a day late).
+- `kx rag ask --model default` looked for a model named "default".
+- `kx rag ask` about a paper not in the library showed unrelated passages with no warning.
+"""
+from __future__ import annotations
+
+import os
+import stat
+
+import pytest
+
+from kinetixai import feeds, output
+from kinetixai.rag import index as rag
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX modes")
+def test_feed_caches_are_written_private(monkeypatch, capsys):
+    old = os.umask(0o022)
+    try:
+        feeds._write_cache("venues", "https://kinetixai.ai", '{"data": []}', None)
+        feeds._touch("venues", "https://kinetixai.ai", {"etag": None})
+    finally:
+        os.umask(old)
+    body, meta = feeds._paths("venues", "https://kinetixai.ai")
+    assert stat.S_IMODE(body.stat().st_mode) == 0o600 and stat.S_IMODE(meta.stat().st_mode) == 0o600
+    feeds._read_cache("venues", "https://kinetixai.ai") if hasattr(feeds, "_read_cache") else None
+    assert "made" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("n, want", [
+    ({"submission_at": "2027-01-05T11:59:59+00:00", "timezone": "AoE"}, "2027-01-04 23:59 AoE (2027-01-05 11:59 UTC)"),
+    ({"submission_at": "2027-03-02T07:59:59+00:00", "timezone": "America/Los_Angeles"},
+     "2027-03-01 23:59 America/Los_Angeles (2027-03-02 07:59 UTC)"),
+    ({"submission_at": "2027-05-06T23:59:59+00:00", "timezone": "UTC"}, "2027-05-06 23:59 UTC"),
+    ({"submission": "2027-05-06", "timezone": "AoE"}, "2027-05-06 AoE"),
+    ({"submission_at": "2027-05-06T23:59:59+00:00", "timezone": "Mars/Olympus"}, "2027-05-06 23:59 UTC"),
+])
+def test_deadlines_are_shown_in_their_own_zone_and_utc(n, want):
+    assert output.deadline_text(n) == want
+
+
+def test_missing_key_terms_are_named():
+    assert rag._missing_terms("whats TriShieldRAG??", [{"text": "retrieval augmented generation", "title": "RAG"}]) == ["TriShieldRAG"]
+    assert rag._missing_terms("explain BERT pretraining", [{"text": "bert uses masked pretraining", "title": ""}]) == []
+    assert rag._missing_terms("what is attention", [{"text": "x", "title": ""}]) == []
+
+
+def test_model_default_means_the_configured_model(monkeypatch):
+    from kinetixai.rag import ollama
+    monkeypatch.setattr(rag, "retrieve", lambda *a, **k: ([{"n": 1, "text": "lora adapts", "title": "LoRA"}], "keyword"))
+    monkeypatch.setattr(ollama, "models", lambda url, why=None: ["llama3.2:latest"])
+    seen = {}
+    monkeypatch.setattr(ollama, "has_model", lambda installed, m: seen.setdefault("m", m) and False)
+    rag.ask("lora", model="default")
+    assert seen["m"] != "default"

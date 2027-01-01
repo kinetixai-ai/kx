@@ -394,18 +394,44 @@ def areas(res: dict) -> None:
     console.print("[dim]Filter: kx radar --area <area id>[/dim]")
 
 
+def deadline_text(n: dict) -> str:
+    """A deadline in its own time zone, then in UTC: "2027-01-04 23:59 AoE (2027-01-05 11:59 UTC)".
+    submission_at is the exact moment in UTC; timezone names the zone the venue states it in."""
+    from datetime import datetime, timedelta, timezone as dt_tz
+    at, tz = n.get("submission_at"), (n.get("timezone") or "").strip()
+    try:
+        moment = datetime.fromisoformat(str(at).replace("Z", "+00:00"))
+        if moment.tzinfo is None:
+            raise ValueError
+    except (TypeError, ValueError):
+        day = str(n.get("submission") or "")[:10]
+        return f"{day} {tz}".strip()
+    utc = moment.astimezone(dt_tz.utc)
+    utc_s = utc.strftime("%Y-%m-%d %H:%M UTC")
+    if not tz or tz.upper() == "UTC":
+        return utc_s
+    if tz.upper() in ("AOE", "ANYWHERE ON EARTH", "UTC-12", "UTC-12:00"):
+        local = (utc - timedelta(hours=12)).strftime("%Y-%m-%d %H:%M") + " AoE"
+    else:
+        try:
+            from zoneinfo import ZoneInfo
+            local = utc.astimezone(ZoneInfo(tz)).strftime("%Y-%m-%d %H:%M ") + tz
+        except Exception:  # noqa: BLE001 - an unknown zone name: UTC alone is still exact
+            return utc_s
+    return f"{local} ({utc_s})"
+
+
 def _due(v: dict) -> str:
     n = v.get("next") or {}
     if v.get("status") == "no date yet":
         months = v.get("submission_months") or []
         return "no date yet" + (f" (usually month {', '.join(map(str, months))})" if months else "")
-    when = (n.get("submission_at") or n.get("submission") or "").replace("T", " ")[:16]
-    tz = n.get("timezone") or ""
+    when = deadline_text(n)
     left = v.get("days_left")
     tail = f"in {left} d" if v.get("status") == "open" else "passed"
     if v.get("status") == "open" and left == 0:
         tail = "today"
-    return f"{when} {tz}  ({tail})"
+    return f"{when}  ({tail})"
 
 
 def venues(res: dict) -> None:
@@ -413,11 +439,11 @@ def venues(res: dict) -> None:
     if not rows:
         console.print("[dim]No venues match.[/dim]")
         return
-    table = Table(expand=True)
-    table.add_column("Venue", ratio=2, no_wrap=True)
+    table = Table()
+    table.add_column("Venue", no_wrap=True)
     table.add_column("Rank", width=5)
-    table.add_column("Next deadline", ratio=4)
-    table.add_column("Event", ratio=3)
+    table.add_column("Next deadline")
+    table.add_column("Event")
     table.add_column("Accept", justify="right", width=7)
     for v in rows:
         n = v.get("next") or {}

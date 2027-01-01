@@ -42,6 +42,13 @@
   flags and paths, offline read and compare).
 
 ## 0.3.0
+- Fixes from testing on macOS: KinetixAI feed caches and the update check are
+  written owner-only (no more "made ... private" warnings on the next command);
+  deadlines show the venue's own time (for example 2027-01-04 23:59 AoE) and
+  the exact UTC moment, where the UTC time was shown with the venue's zone;
+  `kx rag ask --model default` uses your configured model; `kx rag ask` says
+  when the closest passages do not mention a name in the question (a paper not
+  in your library) and how to add it.
 - KinetixAI commands: `kx radar` (Research Radar), `kx explain`, `kx venues
   deadlines|list|show`, `kx authors find|works`, `kx primers`, `kx atlas`,
   `kx lab` (My Paper Lab), `kx open`.

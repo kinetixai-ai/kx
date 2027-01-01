@@ -110,14 +110,14 @@ def _read_cache(kind: str, endpoint: str) -> tuple[dict | None, dict]:
 
 def _write_cache(kind: str, endpoint: str, text: str, etag: str | None) -> None:
     body, meta = _paths(kind, endpoint)
-    config.write_text_atomic(body, text)
-    config.write_text_atomic(meta, json.dumps({"etag": etag, "saved_at": _now(), "kx": __version__}))
+    config.write_text_atomic(body, text, private=True)
+    config.write_text_atomic(meta, json.dumps({"etag": etag, "saved_at": _now(), "kx": __version__}), private=True)
 
 
 def _touch(kind: str, endpoint: str, info: dict) -> None:
     _, meta = _paths(kind, endpoint)
     info = dict(info, saved_at=_now())
-    config.write_text_atomic(meta, json.dumps(info))
+    config.write_text_atomic(meta, json.dumps(info), private=True)
 
 
 def _check(kind: str, data) -> dict:
