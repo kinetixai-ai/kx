@@ -729,6 +729,9 @@ def _llm_answer(doc: Doc, q: str, picked: list[dict], *, model: str | None, conf
     if installed is None:
         return {"note": "Ollama is not running on this machine, so here are the passages. Start it for written answers."}
     use = ollama.resolve_model(installed, model)
+    if use is not None and ollama.is_cloud_model(use) and not cfg.get("allow_remote_ollama"):
+        return {"note": f"{use} runs on Ollama's cloud, so the paper's text and your notes would leave this machine. "
+                        "Pick a local model with --model, or run `kx config set allow_remote_ollama true`. Passages only."}
     if use is None:
         return {"note": f"Model {model} is not pulled. Run: ollama pull {model}, or pick one from `ollama list` "
                         "with --model. Passages only."}
@@ -749,12 +752,12 @@ def _llm_answer(doc: Doc, q: str, picked: list[dict], *, model: str | None, conf
             answer = ollama.chat(url, use, messages, cl) or None
     except net.SourceError as exc:
         return {"note": f"{str(exc).replace(url, config.redact_url(url))} Passages only.",
-                "local": ollama.is_local(url), "sent_to_ollama": ["question and passages"]}
+                "local": ollama.is_local(url) and not ollama.is_cloud_model(use), "sent_to_ollama": ["question and passages"]}
     except Exception as exc:  # noqa: BLE001 - passages still answer the question
         return {"note": f"Ollama did not answer ({type(exc).__name__}; is the model {model} pulled?). Passages only.",
-                "local": ollama.is_local(url), "sent_to_ollama": ["question and passages"]}
+                "local": ollama.is_local(url) and not ollama.is_cloud_model(use), "sent_to_ollama": ["question and passages"]}
     cites = rag_index.check_citations(answer, picked)
-    out = {"answer": answer, "model": model, "citations_checked": cites, "local": ollama.is_local(url),
+    out = {"answer": answer, "model": model, "citations_checked": cites, "local": ollama.is_local(url) and not ollama.is_cloud_model(use),
            "sent_to_ollama": ["question and passages" + (" and your notes" if has_notes else "")]}
     if answer and cites["unknown"]:
         out["note"] = f"The answer cites passages {cites['unknown']} that were not given: check it against the passages."
