@@ -280,7 +280,7 @@ def _arxiv_client():
 def _write_bytes(path: Path, data: bytes) -> None:
     """Owner-only, through a fresh temp file (a planted link is removed, never written through)."""
     import os
-    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    config.make_private_dirs(path.parent)
     config.tighten_dir(path.parent)
     tmp = path.with_name(f"{path.name}.{os.getpid()}.{os.urandom(4).hex()}.part")  # per call: parallel downloads
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
