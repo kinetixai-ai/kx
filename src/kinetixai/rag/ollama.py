@@ -54,11 +54,24 @@ def models(url: str, client: httpx.Client | None = None, why: list | None = None
             c.close()
 
 
-def has_model(installed: list[str] | None, name: str) -> bool:
+def resolve_model(installed: list[str] | None, name: str) -> str | None:
+    """The installed model to call for name: the exact name, name:latest, or the one installed tag of
+    that model (llama3.1 -> llama3.1:8b). None when it is not installed, or several tags would fit."""
     if not installed:
-        return False
-    want = name if ":" in name else name + ":latest"
-    return any(m == name or m == want or m.split(":")[0] == name for m in installed)
+        return None
+    if name in installed:
+        return name
+    if ":" not in name:
+        if name + ":latest" in installed:
+            return name + ":latest"
+        tags = [m for m in installed if m.split(":")[0] == name]
+        if len(tags) == 1:
+            return tags[0]
+    return None
+
+
+def has_model(installed: list[str] | None, name: str) -> bool:
+    return resolve_model(installed, name) is not None
 
 
 def _json(r: httpx.Response) -> dict:
