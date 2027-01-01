@@ -697,7 +697,6 @@ def test_saved_reading_under_another_papers_key_is_not_used(arxiv_paper, tmp_pat
     doc.key = "arxiv:1706.03762"
     reader.open_doc("2001.00042")  # must read 2001.00042 itself, not reuse the planted text
     assert arxiv_paper[-1] == "2001.00042"
-    from kinetixai.rag import index as rag
     forged = reader._load_cached("arxiv:2001.00042")
     assert forged.arxiv_id == "2001.00042"  # replaced by the genuine reading
 
@@ -711,3 +710,20 @@ def test_notes_export_leaves_the_folder_mode_alone(tmp_path):
     assert runner.invoke(app, ["notes", "export", "-o", str(folder / "n.md")]).exit_code == 0
     assert stat.S_IMODE(folder.stat().st_mode) == 0o755
     assert stat.S_IMODE((folder / "n.md").stat().st_mode) == 0o600
+
+
+def test_agent_quota_holds_under_parallel_calls(arxiv_paper, monkeypatch):
+    import threading
+    monkeypatch.setattr(reader, "AGENT_NEW_PAPERS", 3)
+    monkeypatch.setattr(reader, "_agent_new", [])
+    errors = []
+
+    def one(i):
+        try:
+            reader.open_doc(f"2002.{10000 + i}", allow_files=False, agent=True)
+        except reader.ReaderError as exc:
+            errors.append(str(exc))
+    ts = [threading.Thread(target=one, args=(i,)) for i in range(10)]
+    [t.start() for t in ts]
+    [t.join() for t in ts]
+    assert len(reader._agent_new) == 3 and len(errors) == 7

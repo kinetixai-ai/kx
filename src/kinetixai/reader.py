@@ -168,6 +168,8 @@ def open_doc(ref: str, *, refresh: bool = False, offline: bool = False, client=N
 
 
 _agent_new: list[str] = []  # papers this process downloaded for an agent
+import threading as _threading  # noqa: E402
+_agent_lock = _threading.Lock()
 
 
 def _open(key, aid, path, *, refresh, offline, client, agent) -> Doc:
@@ -184,12 +186,19 @@ def _open(key, aid, path, *, refresh, offline, client, agent) -> Doc:
         return cached
     if path is None:
         new = agent and not _pdf_path(aid).is_file()
-        if new and len(_agent_new) >= AGENT_NEW_PAPERS:
-            raise ReaderError(f"this session already downloaded {AGENT_NEW_PAPERS} new papers for the agent; "
-                              "read more with kx read, or restart the MCP server.")
-        data = _get_arxiv_pdf(aid, offline=offline, refresh=refresh, client=client)
         if new:
-            _agent_new.append(aid)  # counted once the download worked
+            with _agent_lock:  # tool calls can run in parallel threads: reserve the slot first
+                if len(_agent_new) >= AGENT_NEW_PAPERS:
+                    raise ReaderError(f"this session already downloaded {AGENT_NEW_PAPERS} new papers for the agent; "
+                                      "read more with kx read, or restart the MCP server.")
+                _agent_new.append(aid)
+        try:
+            data = _get_arxiv_pdf(aid, offline=offline, refresh=refresh, client=client)
+        except BaseException:
+            if new:
+                with _agent_lock:
+                    _agent_new.remove(aid)  # a failed download does not use the quota
+            raise
         title = None
     doc = _parse(key, data, source="arxiv" if aid else "file", aid=aid, title=title)
     doc.by_agent = agent
@@ -273,7 +282,7 @@ def _write_bytes(path: Path, data: bytes) -> None:
     import os
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     config.tighten_dir(path.parent)
-    tmp = path.with_suffix(".part")
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.{os.urandom(4).hex()}.part")  # per call: parallel downloads
     try:
         tmp.unlink()
     except FileNotFoundError:
@@ -325,7 +334,7 @@ def _parse(key: str, data: bytes, *, source: str, aid: str | None, title: str | 
 
 def _extract(data: bytes) -> dict:
     """pypdf's work, in a child process where possible: a hostile PDF that loops or eats memory is
-    stopped by a wall-clock limit (and CPU and memory limits on Linux and macOS) and cannot hang kx or
+    stopped by a wall-clock limit (a CPU limit on Linux and macOS, a memory limit on Linux) and cannot hang kx or
     the MCP server. The standalone binary starts itself as the reader (WORKER_FLAG). The reader runs in
     its own process group, and the whole group is killed at the limit, so a one-file binary's inner
     process cannot stay behind."""
