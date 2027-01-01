@@ -22,54 +22,15 @@ from typer.testing import CliRunner
 
 from test_private_rag_boundary import _call
 
+sys_path_fixtures = __import__("os").path.join(__import__("os").path.dirname(__file__), "fixtures")
+import sys as _sys  # noqa: E402
+_sys.path.insert(0, sys_path_fixtures)
+from make_pdf import PAGES, make_paper  # noqa: E402
+
 runner = CliRunner()
 
 
 # ── A small multi-page PDF with headings, a figure and references ─────────
-
-def make_paper(path, pages: list[list[str]]) -> bytes:
-    def esc(s: str) -> str:
-        return s.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
-
-    out_objs = [b"<< /Type /Catalog /Pages 2 0 R >>", b"",
-                b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"]
-    n = 4
-    kids = []
-    for lines in pages:
-        body = "BT /F1 11 Tf 72 740 Td 14 TL " + " ".join(f"({esc(l)}) Tj T*" for l in lines) + " ET"
-        stream = body.encode("latin-1")
-        kids.append(n)
-        out_objs.append(f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents {n + 1} 0 R "
-                        f"/Resources << /Font << /F1 3 0 R >> >> >>".encode())
-        out_objs.append(b"<< /Length " + str(len(stream)).encode() + b" >>\nstream\n" + stream + b"\nendstream")
-        n += 2
-    out_objs[1] = (f"<< /Type /Pages /Kids [{' '.join(f'{k} 0 R' for k in kids)}] /Count {len(kids)} >>").encode()
-    out = b"%PDF-1.4\n"
-    offsets = []
-    for i, body in enumerate(out_objs, 1):
-        offsets.append(len(out))
-        out += f"{i} 0 obj\n".encode() + body + b"\nendobj\n"
-    xref = len(out)
-    out += f"xref\n0 {len(out_objs) + 1}\n0000000000 65535 f \n".encode()
-    for off in offsets:
-        out += f"{off:010d} 00000 n \n".encode()
-    out += f"trailer\n<< /Size {len(out_objs) + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode()
-    path.write_bytes(out)
-    return out
-
-
-PAGES = [
-    ["A Tiny Study of Sparse Retrieval", "Abstract", "We study sparse retrieval with BM25 on small corpora.",
-     "1 Introduction", "Retrieval matters for question answering."],
-    ["2 Method", "2.1 Indexing", "We index passages of 120 words with BM25 weights.",
-     "2.2 Ranking", "Documents are ranked by score and the top five are kept.",
-     "Figure 1: Recall at five on the dev set."],
-    ["3 Results", "Recall at five reaches 0.71 on the dev set.", "4 Conclusion",
-     "Sparse retrieval is a strong baseline.", "References",
-     "[1] S. Robertson. The probabilistic relevance framework. arXiv:0904.1234, 2009.",
-     "[2] V. Karpukhin. Dense passage retrieval. doi:10.18653/v1/2020.emnlp-main.550"],
-]
-
 
 @pytest.fixture
 def paper(tmp_path):
@@ -542,12 +503,11 @@ def test_config_write_reports_dropped_flags(tmp_path):
 def test_hostile_pdf_worker_is_bounded(monkeypatch):
     # The worker is a separate process with a wall-clock limit: a reader that never returns is stopped.
     import subprocess
+    import sys
+    monkeypatch.delenv("KX_PDF_IN_PROCESS", raising=False)
     monkeypatch.setattr(reader, "EXTRACT_SECONDS", 1)
-    real = subprocess.run
-
-    def slow(cmd, **kw):
-        return real([cmd[0], "-c", "import time; time.sleep(30)"], **kw)
-    monkeypatch.setattr(subprocess, "run", slow)
+    real = subprocess.Popen
+    monkeypatch.setattr(subprocess, "Popen", lambda cmd, **kw: real([sys.executable, "-c", "import time; time.sleep(30)"], **kw))
     with pytest.raises(reader.ReaderError, match="longer than"):
         reader._extract(b"%PDF-1.4")
 
@@ -579,7 +539,7 @@ def test_frozen_binary_runs_itself_as_the_worker(monkeypatch):
     seen = {}
     monkeypatch.delenv("KX_PDF_IN_PROCESS", raising=False)
     monkeypatch.setattr(sys, "frozen", True, raising=False)
-    monkeypatch.setattr(subprocess, "run", lambda cmd, **kw: seen.setdefault("cmd", cmd) and
+    monkeypatch.setattr(reader, "_run_worker", lambda cmd, data: seen.setdefault("cmd", cmd) and
                         subprocess.CompletedProcess(cmd, 0, b'{"pages": ["x"]}', b""))
     assert reader._extract(b"%PDF-1.4")["pages"] == ["x"]
     assert seen["cmd"][1:] == [reader.WORKER_FLAG]
@@ -684,3 +644,70 @@ def test_failed_agent_download_does_not_use_the_quota(monkeypatch):
     with pytest.raises(reader.ReaderError):
         reader.open_doc("2001.00009", allow_files=False, agent=True)
     assert reader._agent_new == []
+
+
+# ── Review fixes (kx 0.4.0 round 3) ───────────────────────────────────────
+
+@pytest.mark.skipif(os.name != "posix", reason="process groups")
+def test_timeout_kills_the_whole_reader_process_group(tmp_path, monkeypatch):
+    # Like a one-file binary: the launcher starts an inner process that does the work.
+    import subprocess
+    import sys
+    import time
+    monkeypatch.setattr(reader, "EXTRACT_SECONDS", 1)
+    pidfile = tmp_path / "inner.pid"
+    inner = f"import os,time; open({str(pidfile)!r},'w').write(str(os.getpid())); time.sleep(60)"
+    launcher = f"import subprocess,sys; subprocess.run([sys.executable,'-c',{inner!r}])"
+    with pytest.raises(subprocess.TimeoutExpired):
+        reader._run_worker([sys.executable, "-c", launcher], b"")
+    pid = int(pidfile.read_text())
+    for _ in range(50):
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            break
+        time.sleep(0.1)
+    else:
+        os.kill(pid, 9)
+        pytest.fail("the inner reader process was left running")
+
+
+def test_cli_main_dispatches_the_worker_flag(monkeypatch):
+    import sys
+    from kinetixai import cli
+    called = []
+    monkeypatch.setattr(sys, "argv", ["kx", reader.WORKER_FLAG])
+    monkeypatch.setattr(reader, "_worker_main", lambda: called.append(1))
+    cli.main()
+    assert called == [1]
+
+
+def test_oversize_reading_is_not_cached(arxiv_paper, monkeypatch):
+    monkeypatch.setattr(reader, "MAX_CACHE_BYTES", 100)
+    reader.open_doc("1706.03762")
+    assert reader._load_cached("arxiv:1706.03762") is None
+
+
+def test_saved_reading_under_another_papers_key_is_not_used(arxiv_paper, tmp_path):
+    reader.open_doc("1706.03762")
+    doc = reader._load_cached("arxiv:1706.03762")
+    # plant that reading (with its genuine PDF hash) under another paper's file
+    doc.key = "arxiv:2001.00042"
+    reader._write_bytes(reader._cache_path("arxiv:2001.00042"), json.dumps(reader.asdict(doc)).encode())
+    doc.key = "arxiv:1706.03762"
+    reader.open_doc("2001.00042")  # must read 2001.00042 itself, not reuse the planted text
+    assert arxiv_paper[-1] == "2001.00042"
+    from kinetixai.rag import index as rag
+    forged = reader._load_cached("arxiv:2001.00042")
+    assert forged.arxiv_id == "2001.00042"  # replaced by the genuine reading
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX modes")
+def test_notes_export_leaves_the_folder_mode_alone(tmp_path):
+    notes.add("1706.03762", "hello")
+    folder = tmp_path / "shared"
+    folder.mkdir()
+    folder.chmod(0o755)
+    assert runner.invoke(app, ["notes", "export", "-o", str(folder / "n.md")]).exit_code == 0
+    assert stat.S_IMODE(folder.stat().st_mode) == 0o755
+    assert stat.S_IMODE((folder / "n.md").stat().st_mode) == 0o600

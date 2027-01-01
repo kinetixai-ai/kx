@@ -466,6 +466,24 @@ def notes_rm(note_id: str = typer.Argument(..., metavar="ID"), json_out: bool = 
     output.console.print(f"[green]removed[/green] {output.escape(n['id'])}")
 
 
+def _write_owner_only(path: Path, text: str) -> None:
+    """A file the user named, created owner-only (0600) through a fresh temp file; its folder's
+    permissions are left as they are."""
+    import os as _os
+    tmp = path.with_name(f".{path.name}.{_os.getpid()}.tmp")
+    fd = _os.open(tmp, _os.O_WRONLY | _os.O_CREAT | _os.O_EXCL | getattr(_os, "O_BINARY", 0), 0o600)
+    try:
+        with _os.fdopen(fd, "w", encoding="utf-8", newline="") as fh:
+            fh.write(text)
+        _os.replace(tmp, path)
+    except BaseException:
+        try:
+            _os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
 @notes_app.command("export")
 @handled
 def notes_export(
@@ -485,7 +503,7 @@ def notes_export(
                 titles[n["paper"]] = cached.title
     text = notes_mod.to_markdown(items, titles) if fmt == "md" else json.dumps({"notes": items}, ensure_ascii=False, indent=1)
     if out:
-        config.write_text_atomic(Path(out).expanduser(), text, private=True)  # notes stay owner-only
+        _write_owner_only(Path(out).expanduser(), text)
         output.console.print(f"[green]wrote[/green] {len(items)} notes to {output.escape(output.tidy_path(out))}")
     else:
         print(output.clean(text))  # titles can come from a PDF's metadata: no terminal codes

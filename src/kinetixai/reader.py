@@ -179,7 +179,8 @@ def _open(key, aid, path, *, refresh, offline, client, agent) -> Doc:
             if cached is not None and cached.pdf_sha256 == hashlib.sha256(data).hexdigest():
                 return cached
         title = path.stem
-    elif not refresh and (cached := _load_cached(key)) is not None and _matches_saved_pdf(cached):
+    elif (not refresh and (cached := _load_cached(key)) is not None and cached.key == key
+          and cached.arxiv_id == aid and _matches_saved_pdf(cached)):
         return cached
     if path is None:
         new = agent and not _pdf_path(aid).is_file()
@@ -324,8 +325,10 @@ def _parse(key: str, data: bytes, *, source: str, aid: str | None, title: str | 
 
 def _extract(data: bytes) -> dict:
     """pypdf's work, in a child process where possible: a hostile PDF that loops or eats memory is
-    stopped by a wall-clock limit (and a memory limit on Linux) and cannot hang kx or the MCP server.
-    A frozen kx binary has no separate Python, so it extracts in-process (page and time caps still hold)."""
+    stopped by a wall-clock limit (and CPU and memory limits on Linux and macOS) and cannot hang kx or
+    the MCP server. The standalone binary starts itself as the reader (WORKER_FLAG). The reader runs in
+    its own process group, and the whole group is killed at the limit, so a one-file binary's inner
+    process cannot stay behind."""
     try:
         import pypdf  # noqa: F401
     except ImportError:
@@ -341,8 +344,7 @@ def _extract(data: bytes) -> dict:
         code = f"import sys; sys.path[0] = {root!r}; from kinetixai.reader import _worker_main; _worker_main()"
         cmd = [sys.executable, "-E", "-c", code]
     try:
-        r = subprocess.run(cmd, input=data, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                           timeout=EXTRACT_SECONDS + 5)
+        r = _run_worker(cmd, data)
     except subprocess.TimeoutExpired:
         raise ReaderError(f"reading the PDF took longer than {int(EXTRACT_SECONDS)} s; kx stopped it.")
     except OSError as exc:
@@ -361,8 +363,38 @@ def _extract(data: bytes) -> dict:
     return out
 
 
+def _run_worker(cmd: list[str], data: bytes):
+    """The reader process, in its own process group, killed as a whole at the time limit."""
+    import signal
+    import subprocess
+    posix = os.name == "posix"
+    kw = {"start_new_session": True} if posix else {"creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)}
+    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, **kw)
+    try:
+        out, _ = proc.communicate(data, timeout=EXTRACT_SECONDS + 5)
+    except subprocess.TimeoutExpired:
+        if posix:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+        else:  # pragma: no cover - Windows
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)],  # noqa: S603,S607 - fixed command
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+        proc.kill()
+        proc.communicate()
+        raise
+    return subprocess.CompletedProcess(cmd, proc.returncode, out, b"")
+
+
 def _worker_main() -> None:  # pragma: no cover - runs in the child process
     import sys
+    try:
+        import resource
+        cpu = int(EXTRACT_SECONDS) + 10
+        resource.setrlimit(resource.RLIMIT_CPU, (cpu, cpu))  # stops a loop even if the parent is gone
+    except (ImportError, ValueError, OSError, AttributeError):
+        pass
     try:
         import resource
         limit = MAX_WORKER_MEMORY
@@ -463,6 +495,8 @@ def _outline(pdf_outline: list[dict], pages: list[str]) -> list[dict]:
             if not 3 <= len(line) <= 90:
                 continue
             m = _NUMBERED.match(line)
+            if m and m.group("num")[0].isalpha() and pno == 1:
+                m = None  # a title-page line such as "A Tiny Study ..." is not appendix A
             low = line.lower().rstrip(".:")
             if m and not re.search(r"\d{2,}|[=<>%]|\s{2}", m.group("title")) and len(m.group("title").split()) <= 9:
                 level = m.group("num").count(".") + 1
@@ -482,7 +516,11 @@ def _numbered(items: list[dict]) -> list[dict]:
     """Adds "num" (3, 3.2, 3.2.1) from each entry's own number, or from its place among the levels."""
     count = [0] * 8
     for o in items:
-        m = re.match(r"^((?:\d{1,2}|[A-H])(?:\.\d{1,2}){0,3})\s", o["title"])
+        m = re.match(r"^((?:\d{1,2}|[A-H])(?:\.\d{1,2}){0,3})\.?\s+(?=\S)", o["title"])
+        if m and m.group(1)[0].isalpha() and (o.get("page") or 1) <= 1:
+            m = None  # "A Tiny Study ..." on the title page is a title, not appendix A
+        if m:
+            o["title"] = o["title"][m.end():]  # the number is shown from "num", not twice
         lvl = max(1, min(int(o.get("level") or 1), 8))
         count[lvl - 1] += 1
         for j in range(lvl, 8):
@@ -599,6 +637,11 @@ def section(doc: Doc, name: str) -> dict:
     nxt = next((o for o in doc.outline[idx + 1:] if o["level"] <= head["level"]), None)
     start, end = head["page"], (nxt["page"] if nxt else doc.page_count)
     text = "\n".join(doc.pages[start - 1:end])
+    starts, pos = [], 0  # where each page begins in text, to report the pages the section really covers
+    for pg in doc.pages[start - 1:end]:
+        starts.append(pos)
+        pos += len(pg) + 1
+    lo, hi = 0, len(text)
     # Trim to the heading line itself, and to the next heading's line, when they are found as lines
     # of their own (a phrase in running text does not count).
     def heading_at(o: dict, after: int = 0) -> int:
@@ -614,15 +657,18 @@ def section(doc: Doc, name: str) -> dict:
         return m.start() if m else -1
     i = heading_at(head)
     if i >= 0:
-        text = text[i:]
+        lo = i
     if nxt:
-        j = heading_at(nxt, 1)
-        if j > 0:
-            text = text[:j]
-    r = re.search(r"(?mi)^\s*(references|bibliography)\s*$", text)
-    if r and r.start() > 0 and head["title"].lower() not in ("references", "bibliography"):
-        text = text[:r.start()]  # a last section ends where the reference list starts
-    return {"title": head["title"], "pages": [start, end], "text": text.strip()}
+        j = heading_at(nxt, lo + 1)
+        if j > lo:
+            hi = j
+    r = re.compile(r"(?mi)^\s*(references|bibliography)\s*$").search(text, lo, hi)
+    if r and r.start() > lo and head["title"].lower() not in ("references", "bibliography"):
+        hi = r.start()  # a last section ends where the reference list starts
+    body = text[lo:hi].strip()
+    first = start + max(k for k, off in enumerate(starts) if off <= lo)
+    last = start + max(k for k, off in enumerate(starts) if off < max(hi, lo + 1))
+    return {"title": head["title"], "pages": [first, max(first, last)], "text": body}
 
 
 def _passages(doc: Doc) -> list[dict]:
