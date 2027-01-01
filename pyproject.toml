@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "kinetixai"
-version = "0.3.0"
+version = "0.4.0"
 description = "kx: the KinetixAI command line. Trending AI research, paper explainers, conference deadlines, researchers, papers to code, models and datasets, a local library, private RAG and an MCP server."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -48,7 +48,7 @@ Changelog = "https://github.com/kinetixai-ai/kx/releases"
 kx = "kinetixai.cli:main"
 
 [project.optional-dependencies]
-# PDF text for `kx rag index` and titles for local PDFs.
+# PDF text for `kx read`, `kx compare --full`, `kx rag index` and titles for local PDFs.
 rag = ["pypdf>=4"]
 # `kx mcp` server for agents. Works with the 1.x and 2.x SDKs.
 mcp = ["mcp>=1.25,<3"]

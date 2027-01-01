@@ -15,6 +15,7 @@ import httpx
 import typer
 
 from . import __version__, auth, cite as cite_mod, config, doctor as doctor_mod, exitcodes, feeds, library, net, output, services, updates
+from . import compare as compare_mod, notes as notes_mod, reader
 from .api import ApiError, KinetixApi
 from .models import Paper
 from .rag import index as rag_index
@@ -48,6 +49,8 @@ lab_app = typer.Typer(**TYPER_SAFE, no_args_is_help=True,
                       help="My Paper Lab: turn any paper link into a study lab (paid plans; needs kx login).")
 cache_app = typer.Typer(**TYPER_SAFE, no_args_is_help=True,
                         help="The saved copies of kinetixai.ai data that keep kx working offline.")
+notes_app = typer.Typer(**TYPER_SAFE, no_args_is_help=True,
+                        help="Your notes and highlights on papers, kept on this machine (searchable, exportable, used by kx read --ask).")
 app.add_typer(config_app, name="config")
 app.add_typer(library_app, name="library")
 app.add_typer(rag_app, name="rag")
@@ -57,6 +60,7 @@ app.add_typer(primers_app, name="primers")
 app.add_typer(atlas_app, name="atlas")
 app.add_typer(lab_app, name="lab")
 app.add_typer(cache_app, name="cache")
+app.add_typer(notes_app, name="notes")
 
 JSON = typer.Option(False, "--json", help="Machine-readable JSON on stdout.")
 OFFLINE = typer.Option(False, "--offline", help="Use the copy saved on this machine; no network.")
@@ -99,7 +103,8 @@ def handled(fn):
         except ValueError as exc:
             output.error(str(exc))
             raise typer.Exit(code=exitcodes.USAGE)
-        except (library.LibraryError, rag_index.RagError, MissingExtra) as exc:
+        except (library.LibraryError, rag_index.RagError, MissingExtra, notes_mod.NotesError,
+                reader.ReaderError, compare_mod.CompareError) as exc:
             output.error(str(exc))
             raise typer.Exit(code=exitcodes.ERROR)
         except httpx.InvalidURL:
@@ -292,6 +297,189 @@ def cite(
     text = cite_mod.format_citation(entry, fmt)
     if json_out:
         output.emit_json({"id": ref, "format": fmt, "citation": text})
+    else:
+        print(text)
+
+
+
+# ── Read, compare and notes ───────────────────────────────────────────────
+
+def _pages(spec: str) -> tuple[int, int | None]:
+    m = re.fullmatch(r"\s*(\d{1,4})\s*(?:-\s*(\d{1,4}))?\s*", spec or "")
+    if not m:
+        raise ValueError("--page takes a page or a range, like 3 or 3-5.")
+    return int(m.group(1)), int(m.group(2)) if m.group(2) else None
+
+
+@app.command()
+@handled
+def read(
+    paper: str = typer.Argument(..., metavar="PAPER", help="arXiv id or link, or the path to a PDF."),
+    outline_: bool = typer.Option(False, "--outline", help="The sections, with page numbers."),
+    page: Optional[str] = typer.Option(None, "--page", "-p", help="A page or a range (at most 10 pages): 3 or 3-5."),
+    section_: Optional[str] = typer.Option(None, "--section", "-s", help="A section by number or name: 3.2, Method."),
+    find_: Optional[str] = typer.Option(None, "--find", "-f", help="Every place these words appear, with pages."),
+    figures: bool = typer.Option(False, "--figures", help="Figure and table captions, with pages."),
+    refs: bool = typer.Option(False, "--refs", help="The reference list, with arXiv ids and DOIs found."),
+    ask_: Optional[str] = typer.Option(None, "--ask", "-a", help="Answer a question from this paper, citing pages."),
+    k: int = typer.Option(5, "-k", min=1, max=12, help="With --ask: how many passages."),
+    no_llm: bool = typer.Option(False, "--no-llm", help="With --ask: passages only, even if Ollama runs."),
+    model: Optional[str] = typer.Option(None, "--model", "-m", help="With --ask: the Ollama model."),
+    refresh: bool = typer.Option(False, "--refresh", help="Download and read the PDF again."),
+    offline: bool = OFFLINE,
+    json_out: bool = JSON,
+) -> None:
+    """Read a paper's full text on this machine: an overview, then its outline, pages, sections, words,
+    figures, references, or answers to your questions with page citations. The PDF comes from arXiv
+    (or your file) and is read locally; nothing about it goes to KinetixAI."""
+    modes = [bool(outline_), page is not None, section_ is not None, find_ is not None, figures, refs, ask_ is not None]
+    if sum(modes) > 1:
+        raise ValueError("use one of --outline, --page, --section, --find, --figures, --refs or --ask at a time.")
+    doc = reader.open_doc(paper, refresh=refresh, offline=offline)
+    mine = notes_mod.for_paper(doc.key)
+    if outline_:
+        return output.emit_json({"paper": doc.key, "outline": doc.outline}) if json_out else output.outline(doc.outline)
+    if page is not None:
+        a, b = _pages(page)
+        pages = reader.page_text(doc, a, b)
+        return output.emit_json({"paper": doc.key, "pages": pages}) if json_out else output.reader_pages(pages)
+    if section_ is not None:
+        sec = reader.section(doc, section_)
+        return output.emit_json({"paper": doc.key, **sec}) if json_out else output.reader_section(sec)
+    if find_ is not None:
+        hits = reader.find(doc, find_, limit=50)
+        return output.emit_json({"paper": doc.key, "query": find_, "hits": hits}) if json_out else output.reader_find(hits, find_)
+    if figures:
+        return output.emit_json({"paper": doc.key, "figures": doc.figures}) if json_out else output.reader_figures(doc.figures)
+    if refs:
+        return output.emit_json({"paper": doc.key, "references": doc.references}) if json_out else output.reader_refs(doc.references)
+    if ask_ is not None:
+        res = reader.ask(doc, ask_, k=k, llm=not no_llm, model=model, notes=mine)
+        return output.emit_json(res) if json_out else output.reader_answer(res)
+    if json_out:
+        return output.emit_json({**doc.summary(), "outline": doc.outline, "notes": len(mine)})
+    output.reader_card(doc, len(mine))
+
+
+@app.command()
+@handled
+def compare(
+    papers: list[str] = typer.Argument(..., metavar="PAPER...", help="2 to 10 arXiv ids or links."),
+    full: bool = typer.Option(False, "--full", help="Also read each paper's full text here: pages for every "
+                              "dataset and metric, tables, ablations, code links."),
+    offline: bool = OFFLINE,
+    refresh: bool = REFRESH,
+    json_out: bool = JSON,
+) -> None:
+    """Compare papers: which datasets and metrics each names, the results that can be set side by side,
+    and (with --full) what each paper's full text holds, with pages. From arXiv abstracts by fixed
+    rules (kinetixai.ai's compare service, no account needed); --full is read on this machine."""
+    data = compare_mod.compare(papers, full=full, offline=offline, refresh=refresh)
+    if json_out:
+        return output.emit_json(data)
+    output.compare_view(data)
+
+
+@notes_app.command("add")
+@handled
+def notes_add(
+    paper: str = typer.Argument(..., metavar="PAPER", help="arXiv id, DOI, library key or PDF path."),
+    text: str = typer.Argument("", metavar="TEXT", help="Your note (Markdown is fine)."),
+    page: Optional[int] = typer.Option(None, "--page", "-p", min=1, help="The page it is about."),
+    quote: Optional[str] = typer.Option(None, "--quote", "-q", help="The paper's own words you highlight."),
+    tag: list[str] = typer.Option([], "--tag", "-t", help="Tag (repeatable)."),
+    kind: str = typer.Option("note", "--kind", "-k", help="note | highlight | question | todo"),
+    json_out: bool = JSON,
+) -> None:
+    """Add a note, highlight, question or todo to a paper."""
+    n = notes_mod.add(paper, text, page=page, quote=quote, tags=tag, kind=kind)
+    if json_out:
+        return output.emit_json(n)
+    output.console.print(f"[green]added[/green] {output.escape(n['id'])}  {output.escape(n['paper'])}"
+                         + (f"  p. {n['page']}" if n.get("page") else ""))
+
+
+@notes_app.command("list")
+@handled
+def notes_list(
+    paper: Optional[str] = typer.Argument(None, metavar="[PAPER]", help="Only this paper's notes."),
+    tag: Optional[str] = typer.Option(None, "--tag", "-t"),
+    kind: Optional[str] = typer.Option(None, "--kind", "-k"),
+    json_out: bool = JSON,
+) -> None:
+    """Your notes, by paper and page."""
+    items = notes_mod.select(paper=paper, tag=tag, kind=kind)
+    if json_out:
+        return output.emit_json({"notes": items, "count": len(items)})
+    output.notes_table(items)
+
+
+@notes_app.command("show")
+@handled
+def notes_show(note_id: str = typer.Argument(..., metavar="ID"), json_out: bool = JSON) -> None:
+    """One note in full."""
+    n = notes_mod.get(note_id)
+    return output.emit_json(n) if json_out else output.note_detail(n)
+
+
+@notes_app.command("search")
+@handled
+def notes_search(
+    words: str = typer.Argument(..., metavar="WORDS"),
+    paper: Optional[str] = typer.Option(None, "--paper"),
+    json_out: bool = JSON,
+) -> None:
+    """Notes holding every one of these words (in the text, quote or tags)."""
+    hits = notes_mod.search(words, paper=paper)
+    return output.emit_json({"query": words, "notes": hits}) if json_out else output.notes_table(hits)
+
+
+@notes_app.command("edit")
+@handled
+def notes_edit(
+    note_id: str = typer.Argument(..., metavar="ID"),
+    text: Optional[str] = typer.Argument(None, metavar="[TEXT]", help="The new text."),
+    tag: list[str] = typer.Option([], "--tag", "-t", help="Add a tag (repeatable)."),
+    page: Optional[int] = typer.Option(None, "--page", "-p", min=0, help="Change the page (0 clears it)."),
+    kind: Optional[str] = typer.Option(None, "--kind", "-k"),
+    json_out: bool = JSON,
+) -> None:
+    """Change a note's text, tags, page or kind."""
+    n = notes_mod.edit(note_id, text=text, add_tags=tag, page=page, kind=kind)
+    return output.emit_json(n) if json_out else output.note_detail(n)
+
+
+@notes_app.command("rm")
+@handled
+def notes_rm(note_id: str = typer.Argument(..., metavar="ID"), json_out: bool = JSON) -> None:
+    """Delete a note."""
+    n = notes_mod.remove(note_id)
+    if json_out:
+        return output.emit_json({"removed": n})
+    output.console.print(f"[green]removed[/green] {output.escape(n['id'])}")
+
+
+@notes_app.command("export")
+@handled
+def notes_export(
+    paper: Optional[str] = typer.Argument(None, metavar="[PAPER]"),
+    fmt: str = typer.Option("md", "--format", "-f", help="md | json"),
+    out: Optional[Path] = typer.Option(None, "--out", "-o", help="Write to a file instead of stdout."),
+) -> None:
+    """Export notes as Markdown (grouped by paper, in page order; pastes into Obsidian or Notion) or JSON."""
+    items = notes_mod.select(paper=paper)
+    if fmt not in ("md", "json"):
+        raise ValueError("--format must be md or json.")
+    titles = {e["key"]: e.get("title") for e in library.load() if e.get("title")}
+    for n in items:
+        if n["paper"] not in titles:
+            cached = reader._load_cached(n["paper"])
+            if cached and cached.title:
+                titles[n["paper"]] = cached.title
+    text = notes_mod.to_markdown(items, titles) if fmt == "md" else json.dumps({"notes": items}, ensure_ascii=False, indent=1)
+    if out:
+        config.write_text_atomic(Path(out).expanduser(), text)
+        output.console.print(f"[green]wrote[/green] {len(items)} notes to {output.escape(output.tidy_path(out))}")
     else:
         print(text)
 
@@ -1197,6 +1385,12 @@ def mcp(
         False, "--library-search",
         help="Let the library_search tool return entries of your own library (titles, authors, abstracts, "
              "tags, PDF file names) to the agent (off by default). With --config, adds the flag."),
+    notes: bool = typer.Option(
+        False, "--notes",
+        help="Let the notes_list and notes_search tools read your notes (off by default). With --config, adds the flag."),
+    notes_write: bool = typer.Option(
+        False, "--notes-write",
+        help="Also let the notes_add tool add notes when you ask the agent to (off by default; includes --notes)."),
     json_out: bool = JSON,
 ) -> None:
     """Run an MCP server on stdio so agents (Goose, Cline, Continue, OpenHands, ...) can use kx.
@@ -1215,7 +1409,8 @@ def mcp(
             output.error(f"unknown client {config_for!r}; choose from: {', '.join(mcp_server.CLIENTS)}")
             raise typer.Exit(code=2)
         try:
-            res = mcp_server.write_config(config_for, file, private_rag=private_rag, library_search=library_search)
+            res = mcp_server.write_config(config_for, file, private_rag=private_rag, library_search=library_search,
+                                          notes=notes, notes_write=notes_write)
         except ValueError as exc:
             output.error(str(exc))
             raise typer.Exit(code=2)
@@ -1236,7 +1431,8 @@ def mcp(
         return
     if config_for:
         try:
-            snip = mcp_server.config_snippet(config_for, private_rag=private_rag, library_search=library_search)
+            snip = mcp_server.config_snippet(config_for, private_rag=private_rag, library_search=library_search,
+                                             notes=notes, notes_write=notes_write)
         except ValueError as exc:
             output.error(str(exc))
             raise typer.Exit(code=2)
@@ -1249,7 +1445,7 @@ def mcp(
                 output.err.print(f"# {snip['note']}")
         return
     if info or json_out:
-        data = mcp_server.info(private_rag=private_rag, library_search=library_search)
+        data = mcp_server.info(private_rag=private_rag, library_search=library_search, notes=notes, notes_write=notes_write)
         if json_out:
             output.emit_json(data)
         else:
@@ -1260,9 +1456,12 @@ def mcp(
             output.console.print("library_search over your library: "
                                  + ("on (--library-search)" if library_search
                                     else "off (start with --library-search to allow)"))
+            output.console.print("notes_list / notes_search over your notes: "
+                                 + ("on" if notes or notes_write else "off (start with --notes to allow)")
+                                 + "; notes_add: " + ("on (--notes-write)" if notes_write else "off (start with --notes-write to allow)"))
         return
     try:
-        mcp_server.run(private_rag=private_rag, library_search=library_search)
+        mcp_server.run(private_rag=private_rag, library_search=library_search, notes=notes, notes_write=notes_write)
     except mcp_server.MissingMcp as exc:
         output.error(str(exc))
         raise typer.Exit(code=1)

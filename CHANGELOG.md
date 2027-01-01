@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.4.0 (unreleased)
+- `kx read PAPER`: read an arXiv paper (its open PDF) or a local PDF on your
+  machine. Outline with section numbers and pages, `--page`, `--section`
+  (by number or name), `--find`, `--figures`, `--refs` (with arXiv ids and
+  DOIs), and `--ask` (best passages plus your notes, with an optional local
+  Ollama answer checked against its citations). The text is saved privately,
+  so later reads are instant and work offline. Caps: 60 MiB, 800 pages, 3
+  minutes of extraction; only regular files; a changed file is read again.
+- `kx compare PAPER...`: 2 to 10 arXiv papers side by side from KinetixAI's
+  compare service (the website's Compare): datasets, metrics, comparable and
+  unpaired results, each with its sentence. `--full` adds a full-text look from
+  your machine (pages per dataset and metric, code links, limitations and
+  ablation sections). Fails closed on a refused endpoint, like the feeds.
+- `kx notes add|list|show|search|edit|rm|export`: notes, highlights, questions
+  and todos on papers, with page, quote and tags, in one private file on this
+  machine. Export to Markdown or JSON.
+- `kx rag index` adds papers you read with `kx read` (arXiv) and your notes.
+  `rag_ask` never returns notes to an agent.
+- MCP: `compare_papers`, `read_paper` and `ask_paper` for every agent (arXiv
+  papers only; paths and `file://` refused; about 24,000 characters per
+  call). `notes_list` and `notes_search` with `--notes`; `notes_add` with
+  `--notes-write`. Notes results are marked untrusted like every other result.
+- Notes refuse invalid tags with a clear message instead of dropping them.
+- `tools/security-selftest`: 37 checks (compare redirect, hostile compare text,
+  compare bomb, pipes and devices named .pdf, read_paper path refusal, notes
+  flags).
+
 ## 0.3.0
 - KinetixAI commands: `kx radar` (Research Radar), `kx explain`, `kx venues
   deadlines|list|show`, `kx authors find|works`, `kx primers`, `kx atlas`,

@@ -101,8 +101,14 @@ To check it by hand, the MCP Inspector works:
 | `find_code` | `paper`, `limit` | The official repo and popular GitHub implementations |
 | `find_models` | `query`, `limit`, `sort` | Hugging Face models for a query, or citing a paper |
 | `find_datasets` | `query`, `limit`, `sort` | Hugging Face datasets, the same way |
+| `compare_papers` | `papers` (2 to 10 arXiv ids) | Datasets, metrics, comparable and unpaired results from the abstracts, each with its sentence |
+| `read_paper` | `paper`, `part`, `page`, `section`, `query` | One part of an arXiv paper's full text, read on your machine: `summary`, `outline`, `page`, `section`, `find`, `figures`, `references`. About 24,000 characters at most per call. |
+| `ask_paper` | `paper`, `question`, `k` | The passages of one arXiv paper that best answer a question, with pages (no model call) |
 | `library_search` | `query`, `limit` | Entries of your kx library. **Off unless `--library-search`.** |
 | `rag_ask` | `question`, `k`, `use_llm` | Cited passages (and a local Ollama answer) from your documents. **Off unless `--private-rag`.** |
+| `notes_list` | `paper`, `tag` | Your notes, by paper and page. **Off unless `--notes` or `--notes-write`.** |
+| `notes_search` | `query`, `paper` | Notes with every word of the query. **Off unless `--notes` or `--notes-write`.** |
+| `notes_add` | `paper`, `text`, `page`, `quote`, `tags`, `kind` | Add a note to an arXiv paper when you ask. **Off unless `--notes-write`.** |
 
 Example prompts:
 
@@ -111,6 +117,11 @@ Example prompts:
 - "Which NeurIPS-tier deadlines are in the next 45 days, in my time zone?"
 - "Find Hugging Face models that cite 1706.03762, sorted by downloads."
 - "Which Primers cover RAG?"
+- "Read section 3.2 of 1706.03762 and explain multi-head attention, citing pages."
+- "Compare 1810.04805 and 1907.11692: which results can really be compared?"
+
+`read_paper` and `ask_paper` take arXiv papers only; they refuse paths and
+`file://` links, so an agent cannot read files on your machine through them.
 
 ## Your own papers and documents
 
@@ -119,12 +130,16 @@ The two tools that read your machine are off until you turn each one on:
 ```bash
 kx mcp --config claude-desktop --library-search --write   # adds --library-search to the args
 kx mcp --config claude-desktop --private-rag --write      # adds --private-rag
+kx mcp --config claude-desktop --notes --write            # adds --notes (read your notes)
+kx mcp --config claude-desktop --notes-write --write      # adds --notes-write (read and add)
 ```
 
 | Flag | The agent can then see | Never |
 |---|---|---|
 | `--library-search` | Your library entries: title, authors, abstract, tags, the PDF's file name | The PDF's path, or anything else on disk |
-| `--private-rag` | Passages from your library and from folders you indexed with `kx rag index --path`, with paths relative to those folders | Files outside those folders (links out are not indexed), your home path |
+| `--private-rag` | Passages from your library, from arXiv papers you read with `kx read`, and from folders you indexed with `kx rag index --path`, with paths relative to those folders | Your notes, files outside those folders (links out are not indexed), your home path |
+| `--notes` | Your notes: text, quotes, tags, pages | Editing or deleting notes |
+| `--notes-write` | The same, and it can add a note when you ask | Editing or deleting notes |
 
 Whatever the agent receives goes to the model it uses, which may be a cloud model.
 Turn these on only for documents you are happy to share with that model. With

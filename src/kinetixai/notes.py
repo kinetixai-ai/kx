@@ -1,0 +1,228 @@
+"""Notes and highlights on papers, kept on this machine.
+
+One owner-only JSON file in your data folder (notes.json). A note belongs to a paper (an arXiv id,
+a DOI, a library key or a PDF you read with kx), may point at a page and quote the paper's words,
+and has tags and a kind: note, highlight, question or todo. Notes are searched, exported to
+Markdown or JSON, fed into `kx read --ask` for that paper and into the local RAG index.
+Nothing here is sent anywhere.
+"""
+from __future__ import annotations
+
+import json
+import re
+import secrets
+from datetime import datetime, timezone
+from pathlib import Path
+
+from . import config
+from .resolve import arxiv_id as parse_arxiv_id, base_id, doi as parse_doi
+
+KINDS = ("note", "highlight", "question", "todo")
+MAX_TEXT = 10_000
+MAX_QUOTE = 2_000
+MAX_TAGS = 20
+MAX_NOTES = 50_000
+MAX_FILE = 64 * 1024 * 1024
+_CONTROLS = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+_TAG = re.compile(r"^[\w][\w.\-/]{0,39}$", re.UNICODE)
+
+
+class NotesError(Exception):
+    """A note could not be saved or found. The message is safe to show."""
+
+
+def notes_path() -> Path:
+    return config.data_dir() / "notes.json"
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _clean(text, limit: int) -> str:
+    return _CONTROLS.sub("", str(text or "")).strip()[:limit]
+
+
+def paper_key(ref: str) -> str:
+    """The key a note is filed under: arxiv:<id>, doi:<doi>, a library key, or a reader file key."""
+    ref = (ref or "").strip()
+    if not ref:
+        raise NotesError("say which paper the note is for (an arXiv id, a DOI or a library key).")
+    aid = parse_arxiv_id(ref)
+    if aid:
+        return f"arxiv:{base_id(aid)}"
+    d = parse_doi(ref)
+    if d:
+        return f"doi:{d.lower()}"
+    if re.fullmatch(r"(?:local|file|doi|arxiv):[\w.\-/:]{1,120}", ref):
+        return ref
+    p = Path(ref).expanduser()
+    try:
+        if p.suffix.lower() == ".pdf" and p.is_file():
+            from .reader import key_of
+            return key_of(str(p))[0]
+    except OSError:
+        pass
+    try:
+        from .library import find
+        e = find(ref)
+        if e:
+            return e["key"]
+    except Exception:  # noqa: BLE001 - an unreadable library is not this module's problem
+        pass
+    raise NotesError(f"{ref[:80]!r} is not an arXiv id, DOI, library key or PDF.")
+
+
+def load() -> list[dict]:
+    try:
+        raw = config.read_private_bytes(notes_path(), MAX_FILE)
+    except config.UnsafeFile as exc:
+        raise NotesError(f"notes.json was refused: {exc}")
+    if not raw:
+        return []
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except ValueError:
+        raise NotesError("notes.json is not valid JSON; kx did not change it. Fix or move it, then try again.")
+    items = data.get("notes") if isinstance(data, dict) else data
+    return [n for n in (items or []) if isinstance(n, dict) and n.get("id") and n.get("paper")]
+
+
+def save(items: list[dict]) -> Path:
+    if len(items) > MAX_NOTES:
+        raise NotesError(f"kx keeps at most {MAX_NOTES} notes.")
+    path = notes_path()
+    config.write_text_atomic(path, json.dumps({"version": 1, "notes": items}, ensure_ascii=False, indent=1), private=True)
+    return path
+
+
+def _tags(tags) -> list[str]:
+    out = []
+    for t in tags or []:
+        t = _clean(t, 80).strip().lstrip("#")
+        if not t:
+            continue
+        if not _TAG.match(t):
+            raise NotesError(f"tag {t[:40]!r} is not valid: use letters, digits, - _ . / (no spaces), up to 40.")
+        if t not in out:
+            out.append(t)
+    if len(out) > MAX_TAGS:
+        raise NotesError(f"at most {MAX_TAGS} tags on a note.")
+    return out
+
+
+def add(paper: str, text: str = "", *, page: int | None = None, quote: str | None = None,
+        tags: list[str] | None = None, kind: str = "note") -> dict:
+    kind = (kind or "note").lower()
+    if kind not in KINDS:
+        raise NotesError(f"kind must be one of: {', '.join(KINDS)}.")
+    text, quote = _clean(text, MAX_TEXT + 1), _clean(quote, MAX_QUOTE + 1) or None
+    if len(text) > MAX_TEXT or (quote and len(quote) > MAX_QUOTE):
+        raise NotesError(f"a note is at most {MAX_TEXT} characters and a quote {MAX_QUOTE}.")
+    if not text and not quote:
+        raise NotesError("a note needs text, a quote (--quote), or both.")
+    if page is not None and not 1 <= int(page) <= 10_000:
+        raise NotesError("page must be a number from 1.")
+    items = load()
+    now = _now()
+    note = {"id": "n" + secrets.token_hex(4), "paper": paper_key(paper), "kind": kind, "text": text,
+            "quote": quote, "page": int(page) if page else None, "tags": _tags(tags), "created": now, "updated": now}
+    items.append(note)
+    save(items)
+    return note
+
+
+def get(note_id: str, items: list[dict] | None = None) -> dict:
+    items = load() if items is None else items
+    n = next((x for x in items if x["id"] == (note_id or "").strip()), None)
+    if n is None:
+        raise NotesError(f"no note {note_id!r}. See the ids with `kx notes list`.")
+    return n
+
+
+def edit(note_id: str, *, text: str | None = None, tags: list[str] | None = None, add_tags: list[str] | None = None,
+         page: int | None = None, kind: str | None = None) -> dict:
+    items = load()
+    n = get(note_id, items)
+    if text is not None:
+        t = _clean(text, MAX_TEXT + 1)
+        if len(t) > MAX_TEXT:
+            raise NotesError(f"a note is at most {MAX_TEXT} characters.")
+        n["text"] = t
+    if tags is not None:
+        n["tags"] = _tags(tags)
+    if add_tags:
+        n["tags"] = _tags(list(n.get("tags") or []) + list(add_tags))
+    if page is not None:
+        n["page"] = int(page) if page else None
+    if kind is not None:
+        if kind not in KINDS:
+            raise NotesError(f"kind must be one of: {', '.join(KINDS)}.")
+        n["kind"] = kind
+    n["updated"] = _now()
+    save(items)
+    return n
+
+
+def remove(note_id: str) -> dict:
+    items = load()
+    n = get(note_id, items)
+    items.remove(n)
+    save(items)
+    return n
+
+
+def select(items: list[dict] | None = None, *, paper: str | None = None, tag: str | None = None,
+           kind: str | None = None) -> list[dict]:
+    items = load() if items is None else items
+    key = paper_key(paper) if paper else None
+    out = [n for n in items if (not key or n["paper"] == key) and (not tag or tag.lstrip("#") in (n.get("tags") or []))
+           and (not kind or n.get("kind") == kind)]
+    return sorted(out, key=lambda n: (n["paper"], n.get("page") or 0, n["created"]))
+
+
+def search(query: str, *, paper: str | None = None, limit: int = 20) -> list[dict]:
+    """Notes whose text, quote or tags hold every word of the query (case-insensitive)."""
+    words = [w for w in re.findall(r"\w+", (query or "").lower()) if len(w) > 1]
+    if not words:
+        raise NotesError("give words to search for.")
+    hits = []
+    for n in select(paper=paper):
+        hay = " ".join([n.get("text") or "", n.get("quote") or "", " ".join(n.get("tags") or [])]).lower()
+        if all(w in hay for w in words):
+            hits.append(n)
+    return hits[:max(1, min(int(limit), 200))]
+
+
+def for_paper(ref_or_key: str) -> list[dict]:
+    try:
+        return select(paper=ref_or_key)
+    except NotesError:
+        return []
+
+
+def to_markdown(items: list[dict], titles: dict[str, str] | None = None) -> str:
+    """Notes grouped by paper, in page order: a file that reads well and pastes into Obsidian, Notion
+    or a README."""
+    titles = titles or {}
+    out = ["# Paper notes", ""]
+    by: dict[str, list[dict]] = {}
+    for n in items:
+        by.setdefault(n["paper"], []).append(n)
+    for key, notes in by.items():
+        title = titles.get(key)
+        out.append(f"## {title} ({key})" if title else f"## {key}")
+        if key.startswith("arxiv:"):
+            out.append(f"<https://arxiv.org/abs/{key[6:]}>")
+        out.append("")
+        for n in notes:
+            where = f"p. {n['page']}" if n.get("page") else ""
+            head = " · ".join(x for x in (n["kind"], where, " ".join("#" + t for t in n.get("tags") or [])) if x)
+            out.append(f"- **{head}** `{n['id']}`")
+            if n.get("quote"):
+                out.append(f"  > {n['quote']}")
+            if n.get("text"):
+                for line in n["text"].splitlines() or [""]:
+                    out.append(f"  {line}")
+        out.append("")
+    return "\n".join(out).rstrip() + "\n"

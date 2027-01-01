@@ -25,6 +25,7 @@ def clean(text) -> str:
 
 def escape(text) -> str:
     return _rich_escape(clean(text))
+from rich import box
 from rich.table import Table
 
 from .models import Paper, Researcher
@@ -601,3 +602,183 @@ def research_status(res: dict) -> None:
     err.print(f"[dim]{escape(line)}[/dim]", soft_wrap=True)
     if res.get("offline"):
         warn("kinetixai.ai could not be reached; this is the status saved on this machine.")
+
+
+# ── Reader, notes and compare ─────────────────────────────────────────────
+
+def reader_card(doc, notes_count: int = 0) -> None:
+    s = doc.summary()
+    console.print(f"[bold]{escape(s['title'] or s['key'])}[/bold]")
+    meta = [f"{s['pages']} pages", f"{s['words']:,} words", f"{s['sections']} sections",
+            f"{s['figures']} figures", f"{s['tables']} tables", f"{s['references']} references"]
+    if notes_count:
+        meta.append(f"{notes_count} of your notes")
+    console.print("[dim]" + escape("  ·  ".join(meta)) + "[/dim]")
+    if s.get("arxiv_url"):
+        console.print(f"[blue]{escape(s['arxiv_url'])}[/blue]")
+    if doc.outline:
+        console.print()
+        outline(doc.outline[:40])
+        if len(doc.outline) > 40:
+            console.print(f"[dim]  … {len(doc.outline) - 40} more: kx read {escape(doc.arxiv_id or doc.key)} --outline[/dim]")
+    console.print()
+    ref = escape(doc.arxiv_id or doc.key)
+    console.print(f"[dim]Next: kx read {ref} --section 3  ·  --find WORDS  ·  --ask \"QUESTION\"  ·  "
+                  f"--figures  ·  --refs  ·  kx notes add {ref} \"...\"[/dim]", soft_wrap=True)
+
+
+def outline(items: list[dict]) -> None:
+    for o in items:
+        indent = "  " * (max(1, int(o.get("level") or 1)) - 1)
+        num = f"{o['num']} " if o.get("num") else ""
+        console.print(f"  {indent}{escape(num)}{escape(o['title'])} [dim]p. {o['page']}[/dim]")
+
+
+def reader_pages(pages: list[dict]) -> None:
+    for p in pages:
+        console.rule(f"[dim]page {p['page']}[/dim]")
+        console.print(escape(p["text"]))
+
+
+def reader_section(sec: dict) -> None:
+    a, b = sec["pages"]
+    console.rule(f"[bold]{escape(sec['title'])}[/bold] [dim]pp. {a}-{b}[/dim]" if a != b else
+                 f"[bold]{escape(sec['title'])}[/bold] [dim]p. {a}[/dim]")
+    console.print(escape(sec["text"]))
+
+
+def reader_find(hits: list[dict], query: str) -> None:
+    if not hits:
+        console.print(f"[dim]{escape(query)!s} does not appear in the text.[/dim]")
+        return
+    for h in hits:
+        console.print(f"[bold]p. {h['page']}[/bold]  {escape(h['context'])}", soft_wrap=True)
+
+
+def reader_figures(figs: list[dict]) -> None:
+    if not figs:
+        console.print("[dim]No figure or table captions were found.[/dim]")
+        return
+    table = Table(box=box.SIMPLE_HEAD, show_lines=False)
+    for col in ("", "Page", "Caption"):
+        table.add_column(col)
+    for f in figs:
+        table.add_row(escape(f["label"]), str(f["page"]), escape(_clip(f["caption"], 110)))
+    console.print(table)
+
+
+def reader_refs(refs: list[dict]) -> None:
+    if not refs:
+        console.print("[dim]No reference list was found.[/dim]")
+        return
+    for r in refs:
+        tail = "  ".join(x for x in (f"[green]arXiv {r['arxiv_id']}[/green]" if r.get("arxiv_id") else "",
+                                      f"[green]doi {escape(r['doi'])}[/green]" if r.get("doi") else "") if x)
+        console.print(f"[dim][{r['n']}][/dim] {escape(_clip(r['text'], 220))} {tail}", soft_wrap=True)
+
+
+def reader_answer(res: dict) -> None:
+    if res.get("answer"):
+        console.print(escape(res["answer"].strip()))
+        console.print()
+    if res.get("note"):
+        console.print(f"[yellow]{escape(res['note'])}[/yellow]")
+    if not res.get("passages"):
+        console.print("[dim]No passage of the paper matches that question.[/dim]")
+        return
+    console.print("[dim]From the paper:[/dim]" if not res.get("answer") else "[dim]Passages:[/dim]")
+    for p in res["passages"]:
+        where = ("your note" + (f", p. {p['page']}" if p.get("page") else "")) if p.get("note_id") else f"p. {p['page']}"
+        console.print(f"  [bold]\\[{p['n']}] {where}[/bold]  {escape(_clip(p['text'], 400))}", soft_wrap=True)
+
+
+def notes_table(items: list[dict]) -> None:
+    if not items:
+        console.print("[dim]No notes yet. Add one: kx notes add 1706.03762 \"...\" --page 3[/dim]")
+        return
+    table = Table(box=box.SIMPLE_HEAD)
+    for col in ("Id", "Paper", "Page", "Kind", "Note", "Tags"):
+        table.add_column(col)
+    for n in items:
+        body = n.get("text") or ""
+        if n.get("quote"):
+            body = f"“{_clip(n['quote'], 60)}” {body}".strip()
+        table.add_row(escape(n["id"]), escape(n["paper"]), str(n.get("page") or ""), escape(n.get("kind") or ""),
+                      escape(_clip(body, 80)), escape(" ".join("#" + t for t in n.get("tags") or [])))
+    console.print(table)
+
+
+def note_detail(n: dict) -> None:
+    where = f"  p. {n['page']}" if n.get("page") else ""
+    console.print(f"[bold]{escape(n['id'])}[/bold]  {escape(n['paper'])}{where}  [dim]{escape(n.get('kind') or '')}[/dim]")
+    if n.get("quote"):
+        console.print(f"[italic]“{escape(n['quote'])}”[/italic]")
+    if n.get("text"):
+        console.print(escape(n["text"]))
+    if n.get("tags"):
+        console.print("[dim]" + escape(" ".join("#" + t for t in n["tags"])) + "[/dim]")
+    console.print(f"[dim]created {escape(n['created'])}  ·  updated {escape(n['updated'])}[/dim]")
+
+
+def compare_view(d: dict) -> None:
+    papers = d.get("papers") or []
+    table = Table(box=box.SIMPLE_HEAD, title="Papers")
+    for col in ("", "arXiv", "Title", "Year", "Version"):
+        table.add_column(col)
+    for p in papers:
+        table.add_row(escape(p.get("ref", "")), escape(p.get("arxiv_id") or ""), escape(_clip(p.get("title") or "", 60)),
+                      escape(str(p.get("published") or "")[:4]), escape(str((p.get("version") or {}).get("compared") or "")))
+    console.print(table)
+    refs = [p.get("ref") for p in papers]
+    full = (d.get("full_text") or {}).get("papers") or {}
+    for label, rows in (("Datasets", d.get("datasets") or []), ("Metrics", d.get("metrics") or [])):
+        if not rows:
+            continue
+        t = Table(box=box.SIMPLE_HEAD, title=label + (" (abstract ✓, full-text pages)" if full else " (named in the abstract)"))
+        t.add_column(label[:-1])
+        for r in refs:
+            t.add_column(escape(r))
+        for row in rows:
+            cells = []
+            for r in refs:
+                a = "✓" if r in (row.get("papers") or {}) else ""
+                pages = (full.get(r) or {}).get("mentions", {}).get(row.get("name"))
+                cells.append((a + " " if a else "") + (f"p. {', '.join(map(str, pages[:6]))}" if pages else ""))
+            t.add_row(escape(row.get("name") or ""), *[escape(c.strip()) for c in cells])
+        console.print(t)
+    if d.get("results"):
+        t = Table(box=box.SIMPLE_HEAD, title="Results that can be set side by side")
+        for col in ("Dataset / task", "Metric", *refs):
+            t.add_column(escape(col))
+        for r in d["results"]:
+            vals = r.get("values") or {}
+            arrow = {"higher": " ↑", "lower": " ↓"}.get(r.get("direction") or "", "")
+            t.add_row(escape(" ".join(str(x) for x in (r.get("dataset"), r.get("task"), r.get("split")) if x)),
+                      escape((r.get("metric") or "") + arrow),
+                      *[escape(" ".join(str(x) for x in ((vals.get(ref) or {}).get("value", ""), (vals.get(ref) or {}).get("unit") or "") if x != "")) for ref in refs])
+        console.print(t)
+    if d.get("unpaired"):
+        console.print("[bold]Reported by one paper only[/bold]")
+        for u in d["unpaired"][:20]:
+            what = " ".join(str(x) for x in (u.get("metric"), u.get("value"), u.get("unit") or "") if x != "")
+            where = " ".join(str(x) for x in (u.get("dataset"), u.get("task")) if x)
+            why = u.get("reason") or ""
+            console.print(f"  {escape(u.get('ref') or '')}: {escape(what)}" + (f" on {escape(where)}" if where else "")
+                          + (f"  [dim]({escape(why)})[/dim]" if why else ""), soft_wrap=True)
+    if full:
+        t = Table(box=box.SIMPLE_HEAD, title="Full text (read on this machine)")
+        for col in ("", "Pages", "Sections", "Tables", "Figures", "Refs", "Ablation", "Limitations", "Code"):
+            t.add_column(col)
+        for r in refs:
+            f = full.get(r) or {}
+            if f.get("error"):
+                t.add_row(escape(r), escape(_clip(f["error"], 60)), "", "", "", "", "", "", "")
+                continue
+            t.add_row(escape(r), str(f.get("pages", "")), str(f.get("sections", "")), str(f.get("tables", "")),
+                      str(f.get("figures", "")), str(f.get("references", "")), "yes" if f.get("has_ablation") else "",
+                      "yes" if f.get("has_limitations") else "", escape(", ".join(x.split("/", 3)[-1] for x in f.get("code_links") or [])[:50]))
+        console.print(t)
+    console.print(f"[dim]{escape(d.get('summary', {}).get('headline') or '')}[/dim]", soft_wrap=True)
+    console.print(f"[dim]{escape(d.get('note') or '')} {escape(d.get('results_note') or '')}[/dim]", soft_wrap=True)
+    if full:
+        console.print(f"[dim]{escape(d['full_text'].get('note') or '')}[/dim]", soft_wrap=True)

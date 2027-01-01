@@ -213,6 +213,11 @@ def _allowed(doc: dict, roots: list[Path], lib: dict[str, str | None] | None = N
     indexed, so a symlink swapped in after indexing, or an edited index,
     cannot point it at other files."""
     kind, path = doc.get("kind"), doc.get("path")
+    if kind == "reader":
+        # Public arXiv text read with `kx read`: only an arxiv: key, never a path.
+        return doc.get("key") if str(doc.get("key") or "").startswith("arxiv:") and not path else False
+    if kind == "notes":
+        return False  # notes reach an agent only through the --notes tools
     if kind == "library":
         key = doc.get("key")
         if lib is None or key not in lib or (lib[key] or None) != (path or None):
@@ -230,6 +235,37 @@ def _allowed(doc: dict, roots: list[Path], lib: dict[str, str | None] | None = N
         if real.is_relative_to(root):
             return real.relative_to(root).as_posix()
     return False
+
+
+def _reader_docs(warnings: list[str]) -> dict:
+    """{key: (title, [(page, text)])} for papers read with `kx read` (their saved full text)."""
+    from .. import reader
+    out: dict = {}
+    folder = reader.cache_dir()
+    if not folder.is_dir():
+        return out
+    for f in sorted(folder.glob("*.json"))[:5000]:
+        key = f.stem.replace("_", ":", 1) if f.stem.startswith(("arxiv_", "file_")) else f.stem
+        doc = reader._load_cached(key)
+        if doc is None or doc.source != "arxiv" or not doc.arxiv_id or doc.key != key or not key.startswith("arxiv:"):
+            continue  # files you read stay out unless you index their folder or add them to the library
+        out[doc.key] = (doc.title or doc.key, [(i + 1, t) for i, t in enumerate(doc.pages) if t.strip()])
+    return out
+
+
+def _notes_docs(warnings: list[str]) -> dict:
+    from .. import notes as notes_mod
+    try:
+        items = notes_mod.load()
+    except notes_mod.NotesError as exc:
+        warnings.append(f"notes were not indexed: {exc}")
+        return {}
+    out: dict = {}
+    for n in items:
+        text = " ".join(x for x in (n.get("quote"), n.get("text"), " ".join("#" + t for t in n.get("tags") or [])) if x)
+        if text:
+            out.setdefault(n["paper"], []).append((n.get("page"), text))
+    return out
 
 
 class _Skip(Exception):
@@ -327,6 +363,7 @@ def build(extra_paths: list[str] | None = None, embeddings: bool | None = None,
                     return
                 chunks.append({"doc": di, "page": page, "text": piece})
 
+    read_docs = _reader_docs(warnings)  # papers read with `kx read`: key -> (title, pages)
     for e in library.load():
         head = ". ".join(x for x in [e.get("title") or "", e.get("abstract") or ""] if x)
         pages: list[tuple[int | None, str]] = [(None, head)] if head else []
@@ -346,7 +383,19 @@ def build(extra_paths: list[str] | None = None, embeddings: bool | None = None,
                 warnings.append(str(exc))
             except Exception as exc:
                 warnings.append(f"skipped PDF for {e['key']} ({exc.__class__.__name__})")
+        if not pdf and e["key"] in read_docs:
+            pages += read_docs.pop(e["key"])[1]  # the full text kx read for this entry
+        else:
+            read_docs.pop(e["key"], None)
         add_doc({"key": e["key"], "title": e.get("title") or e["key"], "path": pdf, "kind": "library"}, pages)
+
+    for key, (title, pages) in read_docs.items():
+        # Open arXiv papers read with `kx read` (public text), not in the library.
+        add_doc({"key": key, "title": title, "path": None, "kind": "reader"}, pages)
+
+    for key, pages in _notes_docs(warnings).items():
+        # Your notes, one document per paper. Never returned to an agent (see _allowed).
+        add_doc({"key": "notes:" + key, "title": f"Your notes on {key}", "path": None, "kind": "notes"}, pages)
 
     for f, real in _scan(paths, warnings):
         try:
