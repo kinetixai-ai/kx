@@ -92,3 +92,18 @@ def test_no_match_names_the_missing_term(monkeypatch):
     monkeypatch.setattr(rag, "retrieve", lambda *a, **k: ([], "keyword"))
     res = rag.ask("whats TriShieldRAG??", llm=False)
     assert "TriShieldRAG" in res["note"] and "kx library add" in res["note"]
+
+
+def test_ollama_cloud_models_are_not_local():
+    from kinetixai.rag import ollama
+    assert ollama.is_cloud_model("nemotron-3-super:cloud") and ollama.is_cloud_model("gemma4:31b-cloud")
+    assert not ollama.is_cloud_model("llama3.1:8b") and not ollama.is_cloud_model("nomic-embed-text:latest")
+
+
+def test_cloud_answer_model_needs_permission(monkeypatch):
+    from kinetixai.rag import ollama
+    monkeypatch.setattr(rag, "retrieve", lambda *a, **k: ([{"n": 1, "text": "lora", "title": "LoRA", "key": "a"}], "keyword"))
+    monkeypatch.setattr(ollama, "models", lambda url, why=None: ["gemma4:31b-cloud"])
+    monkeypatch.setattr(ollama, "chat", lambda *a, **k: (_ for _ in ()).throw(AssertionError("sent to the cloud")))
+    res = rag.ask("lora", model="gemma4:31b-cloud")
+    assert res["answer"] is None and "cloud" in res["note"] and res["local"] is True

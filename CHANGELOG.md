@@ -8,6 +8,10 @@
   `kx rag ask --model default` uses your configured model; `kx rag ask` says
   when the closest passages do not mention a name in the question (a paper not
   in your library) and how to add it.
+- Ollama cloud models (names ending in `:cloud` or `-cloud`) run on ollama.com,
+  so kx treats them like a remote Ollama: not used for answers or embeddings
+  unless you set `allow_remote_ollama`. `--model llama3.1` uses the installed
+  tag (such as `llama3.1:8b`).
 - KinetixAI commands: `kx radar` (Research Radar), `kx explain`, `kx venues
   deadlines|list|show`, `kx authors find|works`, `kx primers`, `kx atlas`,
   `kx lab` (My Paper Lab), `kx open`.

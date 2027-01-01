@@ -383,6 +383,13 @@ def build(extra_paths: list[str] | None = None, embeddings: bool | None = None,
                                + "Start it, or index without --embeddings.")
             if why:
                 warnings.append(why[0] + " (using keyword search only)")
+        elif ollama.is_cloud_model(want) and not cfg.get("allow_remote_ollama"):
+            msg = (f"embedding model {want} runs on Ollama's cloud, so your documents would leave this machine; "
+                   "choose a local one (kx config set embed_model nomic-embed-text) or run "
+                   "`kx config set allow_remote_ollama true`")
+            if embeddings:
+                raise RagError(msg)
+            warnings.append(msg + " (using keyword search only)")
         elif not ollama.has_model(installed, want):
             msg = f"embedding model {want} not pulled; run: ollama pull {want}"
             if embeddings:
@@ -505,7 +512,8 @@ def retrieve(question: str, k: int = 5, idx: dict | None = None, use_embeddings:
                     "search was used")
     if has_vectors and ollama_allowed(cfg, confined):
         installed = ollama.models(cfg["ollama_url"])
-        if installed is not None and ollama.has_model(installed, idx["embed_model"]):
+        cloud_ok = not ollama.is_cloud_model(idx["embed_model"]) or cfg.get("allow_remote_ollama")
+        if installed is not None and cloud_ok and ollama.has_model(installed, idx["embed_model"]):
             if sent is not None:
                 sent.append("query embedding")  # the question goes to Ollama, whatever comes back
             try:
@@ -607,9 +615,9 @@ def ask(question: str, k: int = 5, llm: bool = True, model: str | None = None, c
         result["ollama_url"] = config.redact_url(url)
 
     def done(r: dict) -> dict:
-        # True only when no text went to a non-local Ollama: a request that was sent
-        # counts even if it failed or came back malformed.
-        r["local"] = ollama.is_local(url) or not sent
+        # True only when no text went to a non-local Ollama (or an Ollama cloud model): a request that
+        # was sent counts even if it failed or came back malformed.
+        r["local"] = (ollama.is_local(url) and not ollama.is_cloud_model(r.get("model"))) or not sent
         r["sent_to_ollama"] = sorted(set(sent))
         return r
 
@@ -651,6 +659,11 @@ def ask(question: str, k: int = 5, llm: bool = True, model: str | None = None, c
                           f"{shown} is not running, so here are the best passages. Start Ollama for written answers.")
         return done(result)
     use = ollama.resolve_model(installed, model)
+    if use is not None and ollama.is_cloud_model(use) and not cfg.get("allow_remote_ollama"):
+        result["note"] = (f"{use} runs on Ollama's cloud, so your question and passages would leave this machine. "
+                          "Pick a local model with --model, or run `kx config set allow_remote_ollama true`. "
+                          "Showing passages instead.")
+        return done(result)
     if use is None:
         tags = [m for m in installed if m.split(":")[0] == model.split(":")[0]]
         have = [m for m in installed if "embed" not in m][:5]

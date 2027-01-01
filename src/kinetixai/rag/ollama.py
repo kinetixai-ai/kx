@@ -18,6 +18,14 @@ def is_local(url: str) -> bool:
     return is_loopback(url)
 
 
+def is_cloud_model(name: str | None) -> bool:
+    """Ollama "cloud" models (gemma4:31b-cloud, nemotron-3-super:cloud) run on ollama.com: a local
+    Ollama forwards the prompt off this machine."""
+    n = (name or "").strip().lower()
+    tag = n.split(":", 1)[1] if ":" in n else ""
+    return tag == "cloud" or tag.endswith("-cloud") or n.endswith("-cloud")
+
+
 def client(url: str, timeout: httpx.Timeout, deadline: float | None = None,
            max_bytes: int | None = None) -> httpx.Client:
     """An HTTP client for this Ollama URL. For a local Ollama the environment's
