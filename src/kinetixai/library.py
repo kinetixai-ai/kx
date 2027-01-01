@@ -180,7 +180,7 @@ def from_local_pdf(path: Path, copy: bool = False) -> tuple[Paper, Path]:
         pass
     dest = path
     if copy:
-        pdf_dir().mkdir(parents=True, exist_ok=True, mode=0o700)
+        config.make_private_dirs(pdf_dir())
         config.tighten_dir(config.data_dir())
         config.tighten_dir(pdf_dir())
         # The content hash in the name means two different files called
