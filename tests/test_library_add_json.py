@@ -17,15 +17,23 @@ FIXTURE = Path(__file__).parent / "fixtures" / "papers.json"
 
 
 def _kx(tmp_path, *args):
-    env = {
-        "PATH": os.environ.get("PATH", ""),
+    # The whole environment minus kx's own variables, as the other subprocess tests do: Windows
+    # Python needs SYSTEMROOT, APPDATA and the like to start, and a bare environment printed nothing.
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("KX_", "KINETIXAI_", "OLLAMA_"))}
+    env.update({
         "HOME": str(tmp_path),
+        "USERPROFILE": str(tmp_path),
         "KX_CONFIG_DIR": str(tmp_path / "config"),
         "KX_DATA_DIR": str(tmp_path / "data"),
         "KX_NO_KEYRING": "1",
+        "KX_NO_UPDATE_CHECK": "1",
+        "KX_OFFLINE": "1",
         "PYTHONIOENCODING": "utf-8",
-    }
-    return subprocess.run([sys.executable, "-m", "kinetixai", *args], capture_output=True, text=True, env=env, timeout=60)
+        "NO_COLOR": "1",
+    })
+    r = subprocess.run([sys.executable, "-m", "kinetixai", *args], capture_output=True, text=True, env=env, timeout=60)
+    assert r.stdout.strip(), f"kx printed nothing (exit {r.returncode}); stderr:\n{r.stderr}"
+    return r
 
 
 def test_one_bad_ref_prints_one_json_document_and_fails(tmp_path):
