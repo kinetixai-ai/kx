@@ -24,7 +24,7 @@ def search(query: str, limit: int, client: httpx.Client) -> list[Paper]:
 def _parse(xml_text: str) -> list[Paper]:
     # arXiv's Atom feed never has a DTD. Refuse one, so entity tricks (billion laughs, external
     # entities) never reach the parser whatever the expat version.
-    if re.search(r"<!\s*(DOCTYPE|ENTITY)", xml_text[:4096], re.IGNORECASE) or "<!ENTITY" in xml_text:
+    if re.search(r"<!\s*(DOCTYPE|ENTITY)", xml_text, re.IGNORECASE):
         raise ValueError("arXiv answered with a document type declaration, which kx does not parse")
     try:
         root = ET.fromstring(xml_text)  # nosec B314 - no DTD or entity reaches here (refused above)

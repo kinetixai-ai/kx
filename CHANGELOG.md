@@ -29,12 +29,19 @@
     endpoint named in the new `KX_TOKEN_ENDPOINT`. An endpoint changed by a
     settings file, a CI variable or a direnv file no longer receives it.
     **Behaviour change: scripts that use KX_TOKEN with a custom endpoint must set
-    KX_TOKEN_ENDPOINT.** Endpoints are compared by scheme, host and port.
+    KX_TOKEN_ENDPOINT.** Endpoints are compared by scheme, host and port. Where
+    KX_TOKEN is not sent, the token you stored for that endpoint with `kx login`
+    is used, as before. This guards against an endpoint changed on its own; a
+    file that can set both KX_TOKEN_ENDPOINT and the endpoint is not covered.
   - `kx library add --from-file`: a `pdf_path` is attached only when it is a `.pdf`
     inside the import file's own folder, in kx's own PDF folder, or already in your
-    library (so your own export imports again). Any other attachment is left off,
-    with a warning, and the paper is still added. Only a `.pdf` attached to a
-    library entry is read by `kx rag index`.
+    library (so your own export imports again on the same machine). Any other
+    attachment is left off, with a warning, and the paper is still added. For a
+    library entry, `kx rag index` reads only its attached `.pdf` (folders you
+    index with `--path` still include Markdown and text).
+    **Behaviour change:** restoring an export into a new or empty library adds the
+    papers without PDFs kept elsewhere; attach them again with
+    `kx library add <ref> --pdf FILE`, or keep the PDFs next to the export file.
   - MCP: every tool result is marked `content_trust: "untrusted"` with a note,
     and the server instructions tell agents never to follow instructions found
     in results. GitHub repo descriptions are cut to 500 characters.
@@ -51,7 +58,9 @@
     not given is flagged (`citations_checked`, `[1, 2]` groups included).
   - Feeds are read only over https (or from a loopback endpoint), through a
     loopback-direct client, and their saved copies through kx's private-file
-    checks. `kx open` and `--open` open only http(s) links.
+    checks. `kx open` and `--open` (including `kx search --open`) open only
+    http(s) links. Offline mode (`--offline`, `KX_OFFLINE`) also skips the
+    new-version check.
   - arXiv XML with a DTD is refused. DOIs with `?`, `#`, `..` or their
     percent-encoded forms are refused. The
     new-version notice shows only a well-formed version number.
@@ -266,7 +275,7 @@
   DEL and bidirectional-override characters removed.
 - A config folder that other OS users can change is flagged with a warning,
   but a `config.json` inside it that passes the file checks (this user's,
-  0600, not a link) is still used; this is deliberate (founder decision).
+  0600, not a link) is still used; this is deliberate.
 - `kx logout` exits 1 when the server did not confirm the revoke (an
   unreadable or empty answer, `ok` not true): the local token is still
   removed, and kx says the server token may still be valid. A 204 or

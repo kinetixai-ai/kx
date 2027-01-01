@@ -128,7 +128,7 @@ def _interactive() -> bool:
 def _open(url: str) -> None:
     # Links come from feeds and third-party records: only a web page is opened, never a file://,
     # javascript: or custom-scheme link.
-    if not re.match(r"^https?://[^\s]+$", str(url or ""), re.IGNORECASE):
+    if not re.fullmatch(r"https?://[^\s\x00-\x1f\x7f]+", str(url or ""), re.IGNORECASE):
         output.error("kx opens only http(s) links; this one was not opened.")
         return
     output.err.print(f"[dim]opening {url}[/dim]")
@@ -204,7 +204,7 @@ def search(
     if not papers and warnings:
         raise typer.Exit(code=1)  # every source failed: not the same as "no results"
     if open_ and papers and papers[0].url:
-        webbrowser.open(papers[0].url)
+        _open(papers[0].url)
 
 
 @app.command()
@@ -600,7 +600,7 @@ def explain(
     ep = _endpoint()
     with _client(ep) as client:
         data = KinetixApi(ep, client).explain(base_id(aid))
-    if str(data.get("arxivId") or "") != base_id(aid):
+    if base_id(str(data.get("arxivId") or "")) != base_id(aid):
         output.error(f"the endpoint returned a brief for a different paper than {base_id(aid)}; kx does not show it.")
         raise typer.Exit(code=exitcodes.ERROR)
     data.pop("ok", None)
@@ -1356,7 +1356,7 @@ def main() -> None:
     try:
         app()
     except SystemExit as exc:
-        if exc.code in (0, None) and (args[:1] or [""])[0] != "mcp":
+        if exc.code in (0, None) and (args[:1] or [""])[0] != "mcp" and "--offline" not in args:
             updates.maybe_print()
         raise
 

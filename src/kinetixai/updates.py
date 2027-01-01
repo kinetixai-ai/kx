@@ -29,6 +29,8 @@ def _state_path():
 def enabled() -> bool:
     if os.environ.get("KX_NO_UPDATE_CHECK", "").strip() not in ("", "0"):
         return False
+    if os.environ.get("KX_OFFLINE", "").strip().lower() in ("1", "true", "yes"):
+        return False  # offline means no network at all, the update check included
     if any(os.environ.get(v) for v in CI_VARS):
         return False
     if config.get("update_check", "on") == "off":
@@ -50,7 +52,7 @@ _VERSION_RE = re.compile(r"^\d{1,4}(?:\.\d{1,6}){1,3}(?:(?:a|b|rc|\.post|\.dev)\
 
 
 def _clean(v) -> str | None:
-    return v if isinstance(v, str) and _VERSION_RE.match(v) else None
+    return v if isinstance(v, str) and _VERSION_RE.fullmatch(v) else None
 
 
 def latest(client: httpx.Client | None = None, now: float | None = None) -> str | None:

@@ -911,7 +911,7 @@ def test_token_for_a_loopback_endpoint_never_goes_through_a_proxy(monkeypatch, s
         api.server_close()
 
 
-# ── founder decision: nothing local reaches an agent without consent ──────
+# ── nothing local reaches an agent without consent ─────────────────────────
 
 PRIVACY_CANARIES = ("ZEBRATITLE4411", "QUOKKAAUTHOR77", "kangaroo-file-9031", "ZEBRA-CANARY-7731",
                     "wombat-note-5512", "ABSTRACTCANARY63")

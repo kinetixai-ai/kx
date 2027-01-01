@@ -124,6 +124,8 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install ".[rag,mcp]" -r packaging/release-tools.txt
+        env:
+          PIP_CONSTRAINT: packaging/release-tools.txt  # the exact setuptools when the package is built
       - run: >
           pyinstaller --onefile --name kx --clean --noconfirm
           --collect-submodules kinetixai --collect-all mcp --copy-metadata mcp

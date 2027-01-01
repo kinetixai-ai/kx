@@ -206,9 +206,7 @@ def load(endpoint: str, any_store: bool = False) -> str | None:
     env = env_token(endpoint)
     if env:
         return env
-    if env_token_refused(endpoint):
-        # Set for another endpoint: never fall back to a stored token silently either.
-        return None
+    # KX_TOKEN not meant for this endpoint: the token you stored for it with `kx login`, if any.
     endpoint = endpoint.rstrip("/")
     kr = _keyring(any_store)
     if kr is not None:
@@ -225,8 +223,6 @@ def source(endpoint: str) -> str | None:
     """Where the active token comes from: 'env', 'keyring', 'file' or None."""
     if env_token(endpoint):
         return "env"
-    if env_token_refused(endpoint):
-        return None
     endpoint = endpoint.rstrip("/")
     kr = _keyring()
     if kr is not None:

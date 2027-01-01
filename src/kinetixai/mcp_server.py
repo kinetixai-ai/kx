@@ -204,8 +204,12 @@ def _tool(check=None):
             if config.refusal():
                 result["warnings"] = list(result.get("warnings") or []) + [
                     f"{config.refusal()}; default settings were used."]
-            if "content_trust" not in result:
-                result["content_trust"] = "untrusted"
+            # Always set here, so an endpoint's own reply can never mark itself trusted. The private
+            # tools keep their own (also untrusted) note about the user's documents.
+            own_note = fn.__name__ in ("library_search", "rag_ask") and result.get("content_trust") == "untrusted" \
+                and result.get("trust_note")
+            result["content_trust"] = "untrusted"
+            if not own_note:
                 result["trust_note"] = UNTRUSTED_PUBLIC
             return _fit(result, fn.__name__)
         return wrapper
@@ -236,19 +240,20 @@ def _clip_strings(obj, limit: int):
 def _fit(result: dict, tool: str = "tool") -> dict:
     if _size(result) <= MAX_RESULT_BYTES:
         return result
+    budget = MAX_RESULT_BYTES - 1024  # room for the warning and flag added below
     lists = [k for k, v in result.items() if isinstance(v, list) and k != "warnings"]
     dropped = 0
-    while _size(result) > MAX_RESULT_BYTES and any(result[k] for k in lists):
+    while _size(result) > budget and any(result[k] for k in lists):
         k = max((k for k in lists if result[k]), key=lambda k: _size(result[k]))
         result[k] = result[k][:-1]
         dropped += 1
     clipped = False
     for limit in (20000, 4000, 1000):  # still too large: long text anywhere in it is cut, step by step
-        if _size(result) <= MAX_RESULT_BYTES:
+        if _size(result) <= budget:
             break
         result = _clip_strings(result, limit)
         clipped = True
-    if _size(result) > MAX_RESULT_BYTES:
+    if _size(result) > budget:
         # Nothing more can be cut honestly: an error, never a result that claims to fit.
         return _error_result(tool, f"the result is larger than {MAX_RESULT_BYTES // 1024} KB; "
                              "ask for fewer items.")
@@ -347,7 +352,7 @@ def build_server(private_rag: bool = False, library_search: bool = False):
         ep = config.get("endpoint").rstrip("/")
         with client(direct=is_loopback(ep)) as c:  # never through a proxy to a loopback endpoint
             data = KinetixApi(ep, c).explain(base_id(aid))
-        if str(data.get("arxivId") or "") != base_id(aid):
+        if base_id(str(data.get("arxivId") or "")) != base_id(aid):
             raise ToolInputError(f"the endpoint returned a brief for a different paper than {base_id(aid)}; "
                                  "kx does not pass it on.")
         data["grounding"] = services.grounding_of(data, base_id(aid)) or "unknown"

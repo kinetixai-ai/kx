@@ -238,7 +238,8 @@ Environment: `KINETIXAI_ENDPOINT`, `KX_TOKEN` (CI) and `KX_TOKEN_ENDPOINT`, `OLL
   plain http except to localhost, and never after a redirect.
 - **`KX_TOKEN` (CI and scripts)** is used only for `https://kinetixai.ai`, a
   loopback endpoint, or the endpoint you name in `KX_TOKEN_ENDPOINT`. An endpoint
-  changed by a settings file, a CI variable or a direnv file never receives it:
+  changed on its own (a settings file, a CI variable or a direnv file) never
+  receives it; for other endpoints kx uses the token you stored there with `kx login`:
 
   ```bash
   export KX_TOKEN=kx_...                       # for kinetixai.ai

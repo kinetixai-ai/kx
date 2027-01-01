@@ -11,8 +11,9 @@ What kx does to keep you safe:
   otherwise in an owner-only file. kx never prints it and never sends it
   over plain http except to localhost.
 - `KX_TOKEN` goes only to https://kinetixai.ai, a loopback endpoint, or the
-  endpoint named in `KX_TOKEN_ENDPOINT`, so a changed endpoint setting (a
-  settings file, CI variable or direnv file) never receives it.
+  endpoint named in `KX_TOKEN_ENDPOINT`, so an endpoint setting changed on its
+  own (in a settings file, CI variable or direnv file) never receives it. A file
+  that can set both variables can still choose where it goes.
 - `kx mcp` tools never read or return your token, and their arguments go only
   into fixed public API addresses: a tool cannot reach a local address, a file
   or a cloud metadata service. Text arguments are capped at 2,000 characters
@@ -21,9 +22,12 @@ What kx does to keep you safe:
   briefs and repo or model descriptions are third-party text. The server tells
   agents never to follow instructions inside a result.
 - A brief for a different paper than the one asked for is refused, not shown.
-- `kx library add --from-file` attaches only a `.pdf` inside the import file's
-  own folder (no absolute paths, `~`, `..` or symlinks out), and `kx rag index`
-  reads only a `.pdf` attached to a library entry.
+- `kx library add --from-file` attaches a `.pdf` only from the import file's own
+  folder, kx's own PDF folder, or a PDF already in your library (no `~`, `..`
+  or symlinks out of those). Save a shared import file in its own folder, not in
+  your home or Downloads folder. For a library entry, `kx rag index` reads only
+  its attached `.pdf`; folders you index with `--path` also include Markdown
+  and text.
 - In `kx rag ask`, each passage reaches the model fenced as data, and an answer
   that cites a passage number it was not given is flagged.
 - `rag_ask` answers only from the index in your own data folder, with passages
