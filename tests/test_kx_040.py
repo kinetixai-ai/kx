@@ -727,3 +727,4 @@ def test_agent_quota_holds_under_parallel_calls(arxiv_paper, monkeypatch):
     [t.start() for t in ts]
     [t.join() for t in ts]
     assert len(reader._agent_new) == 3 and len(errors) == 7
+    assert all("already downloaded" in e for e in errors)

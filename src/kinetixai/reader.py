@@ -283,14 +283,17 @@ def _write_bytes(path: Path, data: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     config.tighten_dir(path.parent)
     tmp = path.with_name(f"{path.name}.{os.getpid()}.{os.urandom(4).hex()}.part")  # per call: parallel downloads
-    try:
-        tmp.unlink()
-    except FileNotFoundError:
-        pass
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
-    with os.fdopen(fd, "wb") as fh:
-        fh.write(data)
-    os.replace(tmp, path)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            tmp.unlink()  # no half-written file left behind (disk full, interrupted)
+        except OSError:
+            pass
+        raise
 
 
 def _arxiv_title(aid: str, client) -> str | None:
