@@ -486,8 +486,9 @@ def _register_reading(server) -> None:
         """Compare 2 to 10 arXiv papers: which datasets and metrics each abstract names (with the sentence),
         results that can be set side by side, and results only one paper reports. From arXiv abstracts by
         fixed rules (KinetixAI's compare service); use read_paper or ask_paper for the full text."""
-        if not isinstance(papers, list) or not all(isinstance(p, str) for p in papers):
-            raise ToolInputError("papers must be a list of arXiv ids.")
+        if not isinstance(papers, list) or not all(isinstance(p, str) and len(p) <= 200 for p in papers) \
+                or len(papers) > 10:
+            raise ToolInputError("papers must be a list of 2 to 10 arXiv ids.")
         try:
             return compare_mod.compare(papers)
         except compare_mod.CompareError as exc:
@@ -495,22 +496,24 @@ def _register_reading(server) -> None:
 
     @server.tool()
     @_tool()
-    def read_paper(paper: str, part: str = "summary", page: int = 0, section: str = "", query: str = "") -> dict:
+    def read_paper(paper: str, part: str = "summary", page: int = 0, section: str = "", query: str = "",
+                   offset: int = 0) -> dict:
         """Read an arXiv paper's full text (its open PDF, read on the user's machine). part: summary (title,
         counts, outline), outline, page (page=N, up to 3 pages from N), section (section='3.2' or a name),
         find (query=words: every place with its page), figures (captions), references (with arXiv ids and
-        DOIs). Cite pages when you use it."""
+        DOIs). Lists (outline, figures, references, find) come in parts of about 24,000 characters: pass
+        offset=next_offset for the rest. Cite pages when you use it."""
         part = (part or "summary").strip().lower()
         try:
-            doc = reader.open_doc(_paper_id(paper), allow_files=False)
+            doc = reader.open_doc(_paper_id(paper), allow_files=False, agent=True)
         except reader.ReaderError as exc:
             raise ToolInputError(str(exc))
         base = {"paper": doc.key, "title": doc.title, "arxiv_url": doc.summary()["arxiv_url"], "pages": doc.page_count}
         try:
             if part == "summary":
-                return {**base, **doc.summary(), "outline": doc.outline[:80]}
+                return {**base, **doc.summary(), **_capped_list("outline", doc.outline[:80], 0)}
             if part == "outline":
-                return {**base, "outline": doc.outline}
+                return {**base, **_capped_list("outline", doc.outline, offset)}
             if part == "page":
                 if not page:
                     raise ToolInputError("part=page needs page=N.")
@@ -522,11 +525,12 @@ def _register_reading(server) -> None:
                 return {**base, "part": "section", "section": sec["title"], "section_pages": sec["pages"], "text": text,
                         "truncated": cut, **({"next": "ask for part=page from the later pages"} if cut else {})}
             if part == "find":
-                return {**base, "part": "find", "query": query, "hits": reader.find(doc, _need_text(query, "query"), limit=40)}
+                return {**base, "part": "find", "query": query,
+                        **_capped_list("hits", reader.find(doc, _need_text(query, "query"), limit=40), offset)}
             if part == "figures":
-                return {**base, "part": "figures", "figures": doc.figures}
+                return {**base, "part": "figures", **_capped_list("figures", doc.figures, offset)}
             if part == "references":
-                return {**base, "part": "references", "references": doc.references}
+                return {**base, "part": "references", **_capped_list("references", doc.references, offset)}
         except reader.ReaderError as exc:
             raise ToolInputError(str(exc))
         raise ToolInputError("part must be one of: summary, outline, page, section, find, figures, references.")
@@ -540,10 +544,26 @@ def _register_reading(server) -> None:
         if len(q) > MAX_QUESTION_CHARS:
             raise ToolInputError(f"question is longer than {MAX_QUESTION_CHARS} characters.")
         try:
-            doc = reader.open_doc(_paper_id(paper), allow_files=False)
+            doc = reader.open_doc(_paper_id(paper), allow_files=False, agent=True)
             return reader.ask(doc, q, k=_clip(k, 1, 12), llm=False)
         except reader.ReaderError as exc:
             raise ToolInputError(str(exc))
+
+
+def _capped_list(name: str, items: list, offset: int) -> dict:
+    """items[offset:] up to about MAX_READ_CHARS of JSON, with next_offset when more remain."""
+    start = max(0, int(offset or 0))
+    out, used = [], 0
+    for it in items[start:]:
+        size = len(json.dumps(it, ensure_ascii=False))
+        if out and used + size > MAX_READ_CHARS:
+            break
+        out.append(it)
+        used += size
+    res = {name: out, "total": len(items)}
+    if start + len(out) < len(items):
+        res["next_offset"] = start + len(out)
+    return res
 
 
 def _capped_pages(pages: list[dict]) -> dict:
@@ -571,7 +591,7 @@ def _register_notes(server, write: bool) -> None:
         """The user's own notes and highlights (the user enabled this with --notes), by paper and page.
         Give paper (an arXiv id) to see one paper's notes, or tag."""
         try:
-            items = notes_mod.select(paper=paper or None, tag=tag or None)
+            items = notes_mod.select(paper=paper or None, tag=tag or None, allow_paths=False)
         except notes_mod.NotesError as exc:
             raise ToolInputError(str(exc))
         return mark({"notes": items[:200], "count": len(items), "truncated": len(items) > 200})
@@ -581,7 +601,8 @@ def _register_notes(server, write: bool) -> None:
     def notes_search(query: str, paper: str = "") -> dict:
         """Search the user's own notes (text, quotes and tags) for every word of the query."""
         try:
-            return mark({"query": query, "notes": notes_mod.search(_need_text(query, "query"), paper=paper or None, limit=50)})
+            return mark({"query": query, "notes": notes_mod.search(_need_text(query, "query"), paper=paper or None, limit=50,
+                                                                   allow_paths=False)})
         except notes_mod.NotesError as exc:
             raise ToolInputError(str(exc))
 
@@ -594,6 +615,9 @@ def _register_notes(server, write: bool) -> None:
                   kind: str = "note") -> dict:
         """Add a note to one of the user's papers (the user enabled this with --notes-write). Only when the
         user asked for it. kind: note, highlight, question or todo. quote: the paper's own words."""
+        if tags is not None and (not isinstance(tags, list) or len(tags) > notes_mod.MAX_TAGS
+                                 or not all(isinstance(t, str) and len(t) <= 80 for t in tags)):
+            raise ToolInputError(f"tags must be a list of at most {notes_mod.MAX_TAGS} short words.")
         try:
             n = notes_mod.add(_paper_id(paper), text, page=page or None, quote=quote or None, tags=tags or [], kind=kind)
         except notes_mod.NotesError as exc:
@@ -828,6 +852,9 @@ def write_config(client: str, file: Path | str | None = None, cmd: str | None = 
         raise ConfigWriteError(f"mcpServers in {path} is not an object; left it unchanged.")
     current = servers.get(SERVER_NAME)
     merged = {**current, **entry} if isinstance(current, dict) else entry  # keep the user's env, disabled, ...
+    flags = (PRIVATE_RAG_FLAG, LIBRARY_SEARCH_FLAG, NOTES_FLAG, NOTES_WRITE_FLAG)
+    old_args = current.get("args") if isinstance(current, dict) and isinstance(current.get("args"), list) else []
+    dropped = [f for f in flags if f in old_args and f not in (entry.get("args") or [])]
     changed = current != merged
     backup = None
     if changed:
@@ -843,7 +870,8 @@ def write_config(client: str, file: Path | str | None = None, cmd: str | None = 
             os.chmod(tmp, mode)
         os.replace(tmp, path)
     return {"client": client, "file": str(path), "created": not existed, "changed": changed,
-            "backup": str(backup) if backup else None, "servers": sorted(servers), "entry": merged}
+            "backup": str(backup) if backup else None, "servers": sorted(servers), "entry": merged,
+            "dropped_flags": dropped if changed else []}
 
 
 def info(private_rag: bool = False, library_search: bool = False, notes: bool = False, notes_write: bool = False) -> dict:
@@ -854,4 +882,5 @@ def info(private_rag: bool = False, library_search: bool = False, notes: bool = 
         available = False
     return {"server": "kinetixai", "version": __version__, "transport": "stdio", "tools": tool_names(private_rag, library_search, notes, notes_write),
             "mcp_installed": available, "command": [command_path(), *server_args(private_rag, library_search, notes, notes_write)],
-            "private_rag": private_rag, "library_search": library_search, "clients": list(CLIENTS)}
+            "private_rag": private_rag, "library_search": library_search, "notes": notes or notes_write,
+            "notes_write": notes_write, "clients": list(CLIENTS)}

@@ -1,4 +1,4 @@
-"""Hostile-endpoint self-test of the real kx CLI and MCP server (37 checks).
+"""Hostile-endpoint self-test of the real kx CLI and MCP server (38 checks).
 
 Run it with the Python of the environment kx is installed in (see README.md here):
 
@@ -158,9 +158,10 @@ case("plain http endpoint off this machine: nothing is sent", not [r for r in lo
 log_reset()
 home, env = fresh_env({"KX_OFFLINE": "1"})
 env.pop("KX_NO_UPDATE_CHECK")
-for cmd in (["library", "list"], ["config", "show"], ["--version"], ["trending", "--offline"]):
+for cmd in (["library", "list"], ["config", "show"], ["--version"], ["trending", "--offline"],
+            ["read", "1706.03762"], ["compare", "1810.04805", "1907.11692"]):
     kx(env, *cmd)
-case("offline mode makes no network connection (proxy saw nothing)", not log(), json.dumps(log())[:200])
+case("offline mode makes no network connection, kx read and kx compare included (proxy saw nothing)", not log(), json.dumps(log())[:200])
 
 # ── 7. Bombs: size caps and deadlines ────────────────────────────────────
 for bomb, limit in (("gzip", 60), ("big", 60), ("slow", 120)):
@@ -281,6 +282,13 @@ async def mcp_checks():
             names = {t.name for t in (await s.list_tools()).tools}
             res = await s.call_tool("notes_search", {"query": "canary"})
             d = json.loads(res.content[0].text)
+            (home / "secret.pdf").write_bytes(b"%PDF-1.4 x")
+            probes = []
+            for pth in (str(home / "secret.pdf"), str(home / "missing.pdf"), "~/secret.pdf", "file://" + str(home / "secret.pdf")):
+                rr = await s.call_tool("notes_list", {"paper": pth})
+                probes.append(" ".join(getattr(c, "text", "") for c in rr.content))
+    case("MCP --notes: a file path in notes_list gets the same refusal whether or not the file exists",
+         len(set(probes)) == 1 and "arXiv id" in probes[0], str(probes)[:200])
     case("MCP --notes: notes are readable, marked untrusted, and notes_add is not offered",
          "notes_add" not in names and d.get("content_trust") == "untrusted" and "NOTES-CANARY" in json.dumps(d), json.dumps(d)[:200])
 
@@ -316,7 +324,7 @@ case("read: a pipe or device named .pdf is refused at once", not hung, "; ".join
 home, env = fresh_env({"KX_OFFLINE": "1"})
 odd = ["x" * 100000, "\x01\x02", "😀" * 500, "../../etc/passwd", "--", "-", "' OR 1=1 --", "$(rm -rf ~)", "%n%s%x"]
 tb = []
-for cmd in (["search"], ["paper"], ["explain"], ["library", "add"], ["code"], ["venue"], ["rag", "ask"], ["researcher"],
+for cmd in (["search"], ["get"], ["explain"], ["library", "add"], ["code"], ["venues", "show"], ["rag", "ask"], ["authors", "find"],
             ["read"], ["compare", "1706.03762"], ["notes", "add", "1706.03762"], ["notes", "search"]):
     for o in odd:
         try:

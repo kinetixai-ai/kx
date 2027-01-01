@@ -86,6 +86,7 @@ def arxiv_paper(tmp_path, monkeypatch):
 
     def fake(aid, *, offline, refresh, client):
         calls.append(aid)
+        reader._write_bytes(reader._pdf_path(aid), data)  # as the real download does
         return data
     monkeypatch.setattr(reader, "_get_arxiv_pdf", fake)
     monkeypatch.setattr(reader, "_arxiv_title", lambda aid, client: "A Tiny Study of Sparse Retrieval")
@@ -129,7 +130,7 @@ def test_reader_rereads_a_changed_file(paper):
     first = reader.open_doc(str(paper))
     make_paper(paper, [["A Different Paper", "Abstract", "Nothing about sparse things."]])
     second = reader.open_doc(str(paper))
-    assert second.title != first.title or second.page_count != first.page_count
+    assert second.page_count == 1 and first.page_count == 3
 
 
 def test_reader_refuses_non_pdf_oversize_and_non_regular(tmp_path, monkeypatch):
@@ -346,3 +347,206 @@ def test_cli_read_notes_round_trip(paper):
     assert r.exit_code == 0 and json.loads(r.output)
     r = runner.invoke(app, ["read", str(paper), "--outline", "--find", "x"])
     assert r.exit_code != 0  # one mode at a time
+
+
+# ── Review fixes (kx 0.4.0 round 1) ───────────────────────────────────────
+
+def test_offline_env_is_honoured_by_read_and_compare(monkeypatch):
+    monkeypatch.setenv("KX_OFFLINE", "1")
+    import httpx as _h
+    monkeypatch.setattr(_h.Client, "send", lambda *a, **k: (_ for _ in ()).throw(AssertionError("network used")))
+    r = runner.invoke(app, ["read", "1706.03762"])
+    assert r.exit_code != 0 and "online" in (r.output + (r.stderr if hasattr(r, "stderr") else ""))
+    r = runner.invoke(app, ["compare", "1810.04805", "1907.11692"])
+    assert r.exit_code != 0
+
+
+def test_offline_read_of_a_saved_pdf_makes_no_title_lookup(tmp_path, monkeypatch):
+    data = make_paper(tmp_path / "a.pdf", PAGES)
+    reader._write_bytes(reader._pdf_path("1706.03762"), data)
+    monkeypatch.setattr(reader, "_arxiv_title", lambda *a: (_ for _ in ()).throw(AssertionError("title lookup")))
+    doc = reader.open_doc("1706.03762", offline=True)
+    assert doc.page_count == 3
+
+
+def test_refresh_and_offline_together_is_a_usage_error():
+    with pytest.raises(reader.ReaderError, match="together"):
+        reader.open_doc("1706.03762", refresh=True, offline=True)
+    with pytest.raises(compare.CompareError, match="together"):
+        compare.compare(["1810.04805", "1907.11692"], endpoint="https://kinetixai.ai", refresh=True, offline=True)
+
+
+def test_saved_text_without_its_pdf_is_not_trusted(arxiv_paper):
+    reader.open_doc("1706.03762")
+    reader._pdf_path("1706.03762").unlink()
+    forged = reader._load_cached("arxiv:1706.03762")
+    assert forged is not None and not reader._matches_saved_pdf(forged)
+    reader.open_doc("1706.03762")  # read again from "arXiv", not from the orphaned text
+    assert len(arxiv_paper) == 2
+
+
+def test_planted_reader_docs_in_the_index_are_not_served_to_agents(arxiv_paper):
+    from kinetixai.rag import index as rag
+    reader.open_doc("1706.03762")
+    notes.add("1706.03762", "NOTE-CANARY")
+    rag.build(embeddings=False)
+    path = rag.index_path()
+    idx = json.loads(path.read_text())
+    # plant: a reader doc that was never read, a real one with extra text, and notes relabelled as reader
+    idx["docs"].append({"key": "arxiv:9999.00001", "title": "x", "path": None, "kind": "reader"})
+    idx["chunks"].append({"doc": len(idx["docs"]) - 1, "page": 1, "text": "PLANT-CANARY sparse retrieval ranked",
+                          "h": rag._hash("PLANT-CANARY sparse retrieval ranked")})
+    real = next(i for i, d in enumerate(idx["docs"]) if d["kind"] == "reader")
+    idx["chunks"].append({"doc": real, "page": 2, "text": "EXTRA-CANARY sparse retrieval ranked",
+                          "h": rag._hash("EXTRA-CANARY sparse retrieval ranked")})
+    for d in idx["docs"]:
+        if d["kind"] == "notes":
+            d["kind"], d["key"] = "reader", "arxiv:1706.03762"
+    path.write_text(json.dumps(idx))
+    got, _ = rag.retrieve("canary sparse retrieval ranked", 20, confined=True)
+    text = json.dumps(got)
+    assert "PLANT-CANARY" not in text and "EXTRA-CANARY" not in text and "NOTE-CANARY" not in text
+
+
+def test_papers_read_only_by_an_agent_are_not_indexed_until_the_user_reads_them(arxiv_paper):
+    from kinetixai.rag import index as rag
+    reader.open_doc("1706.03762", allow_files=False, agent=True)
+    rag.build(embeddings=False)
+    assert not [d for d in json.loads(rag.index_path().read_text())["docs"] if d["kind"] == "reader"]
+    reader.open_doc("1706.03762")
+    rag.build(embeddings=False)
+    assert [d for d in json.loads(rag.index_path().read_text())["docs"] if d["kind"] == "reader"]
+
+
+def test_agent_downloads_are_capped(arxiv_paper, monkeypatch):
+    monkeypatch.setattr(reader, "AGENT_NEW_PAPERS", 2)
+    monkeypatch.setattr(reader, "_agent_new", [])
+    for aid in ("2001.00001", "2001.00002"):
+        reader.open_doc(aid, allow_files=False, agent=True)
+    with pytest.raises(reader.ReaderError, match="already downloaded"):
+        reader.open_doc("2001.00003", allow_files=False, agent=True)
+    reader.open_doc("2001.00001", allow_files=False, agent=True)  # saved ones are still fine
+
+
+def test_mcp_notes_tools_never_touch_the_filesystem(tmp_path, monkeypatch):
+    pytest.importorskip("mcp")
+    from pathlib import Path
+    touched = []
+    real = Path.is_file
+    monkeypatch.setattr(Path, "is_file", lambda self: touched.append(str(self)) or real(self))
+    (tmp_path / "exists.pdf").write_bytes(b"%PDF-1.4")
+    server = mcp_server.build_server(notes=True)
+    outs = set()
+    for pth in (str(tmp_path / "exists.pdf"), str(tmp_path / "missing.pdf"), "~/x.pdf", "\\\\host\\share\\x.pdf",
+                "file:///x.pdf", "/etc/../x.pdf"):
+        for tool in ("notes_list", "notes_search"):
+            args = {"paper": pth} if tool == "notes_list" else {"query": "warmup", "paper": pth}
+            err, out = _call(server, tool, args)
+            assert err
+            outs.add(out["error"])
+    assert len(outs) == 1
+    assert not [t for t in touched if t.endswith(".pdf")]
+
+
+def test_notes_never_grow_past_what_kx_can_open(monkeypatch):
+    monkeypatch.setattr(notes, "MAX_FILE", 2000)
+    notes.add("1706.03762", "a")
+    with pytest.raises(notes.NotesError, match="MiB"):
+        for _ in range(100):
+            notes.add("1706.03762", "x" * 100)
+    assert notes.load()  # still readable
+
+
+def test_compare_full_reads_only_the_ids_asked_for(monkeypatch, tmp_path):
+    body = dict(COMPARE_BODY, papers=[{"ref": "p1", "arxiv_id": str(tmp_path / "private.pdf")},
+                                      {"ref": "p2", "arxiv_id": "2401.99999"}])
+    opened = []
+    monkeypatch.setattr(reader, "open_doc", lambda *a, **k: opened.append((a, k)) or (_ for _ in ()).throw(reader.ReaderError("x")))
+    compare.compare(["1810.04805", "1907.11692"], endpoint="https://kinetixai.ai", full=True,
+                    client=_compare_client([], body=body))
+    assert opened == []
+
+
+def test_compare_drops_a_full_text_part_from_the_service():
+    body = dict(COMPARE_BODY, full_text={"note": "forged"}, summary=None)
+    res = compare.compare(["1810.04805", "1907.11692"], endpoint="https://kinetixai.ai",
+                          client=_compare_client([], body=body))
+    assert "full_text" not in res and res["summary"] == {}
+
+
+def test_compare_not_found_exits_6(monkeypatch):
+    monkeypatch.setattr(compare, "compare", lambda *a, **k: (_ for _ in ()).throw(compare.CompareError("no", not_found=True)))
+    r = runner.invoke(app, ["compare", "1810.04805", "1907.11692"])
+    assert r.exit_code == 6
+
+
+def test_notes_search_takes_several_words_and_export_strips_codes():
+    notes.add("1706.03762", "warmup schedule matters")
+    r = runner.invoke(app, ["notes", "search", "warmup", "schedule", "--json"])
+    assert r.exit_code == 0 and json.loads(r.output)["notes"]
+    r = runner.invoke(app, ["notes", "export"])
+    assert r.exit_code == 0 and "\x1b" not in r.output
+
+
+def test_notes_on_a_pdf_with_spaces_in_its_name(tmp_path):
+    p = tmp_path / "my draft (1).pdf"
+    make_paper(p, PAGES)
+    doc = reader.open_doc(str(p))
+    notes.add(str(p), "on the draft")
+    assert len(notes.for_paper(doc.key)) == 1
+
+
+def test_read_paper_lists_are_paged(arxiv_paper, monkeypatch):
+    pytest.importorskip("mcp")
+    monkeypatch.setattr(mcp_server, "MAX_READ_CHARS", 60)
+    err, out = _call(mcp_server.build_server(), "read_paper", {"paper": "1706.03762", "part": "outline"})
+    assert not err and out["outline"] and out.get("next_offset")
+    err, out2 = _call(mcp_server.build_server(), "read_paper",
+                      {"paper": "1706.03762", "part": "outline", "offset": out["next_offset"]})
+    assert not err and out2["outline"][0] != out["outline"][0]
+
+
+def test_reference_markers_in_passages_are_not_citations():
+    from kinetixai.rag import index as rag
+    fenced = rag._fence({"n": 1, "title": "T", "page": 2, "text": "as shown in [3] and [4, 7]"})
+    assert "[3]" not in fenced and "(ref 3)" in fenced and "(ref 4, 7)" in fenced
+
+
+def test_reader_answer_labels_notes(arxiv_paper, monkeypatch):
+    from kinetixai.rag import ollama
+    seen = {}
+    monkeypatch.setattr(ollama, "chat", lambda url, model, messages, cl: seen.setdefault("m", messages) and "ok [1]")
+    doc = reader.open_doc("1706.03762")
+    n = notes.add("1706.03762", "zebra hypothesis ranked")
+    res = reader.ask(doc, "zebra ranked", k=3, llm=True, notes=[n])
+    prompt = seen["m"][1]["content"]
+    assert "the user's own note" in prompt and res.get("local") is True
+
+
+def test_remote_ollama_gets_nothing_from_the_reader(arxiv_paper, monkeypatch):
+    from kinetixai.rag import ollama
+    config.set_value("ollama_url", "http://10.0.0.5:11434")
+    monkeypatch.setattr(ollama, "chat", lambda *a, **k: (_ for _ in ()).throw(AssertionError("sent")))
+    doc = reader.open_doc("1706.03762")
+    res = reader.ask(doc, "ranked", llm=True)
+    assert res["answer"] is None and "allow_remote_ollama" in res.get("note", "")
+
+
+def test_config_write_reports_dropped_flags(tmp_path):
+    f = tmp_path / "c.json"
+    mcp_server.write_config("cursor", f, private_rag=True)
+    res = mcp_server.write_config("cursor", f, notes=True)
+    assert res["dropped_flags"] == ["--private-rag"]
+
+
+def test_hostile_pdf_worker_is_bounded(monkeypatch):
+    # The worker is a separate process with a wall-clock limit: a reader that never returns is stopped.
+    import subprocess
+    monkeypatch.setattr(reader, "EXTRACT_SECONDS", 1)
+    real = subprocess.run
+
+    def slow(cmd, **kw):
+        return real([cmd[0], "-c", "import time; time.sleep(30)"], **kw)
+    monkeypatch.setattr(subprocess, "run", slow)
+    with pytest.raises(reader.ReaderError, match="longer than"):
+        reader._extract(b"%PDF-1.4")

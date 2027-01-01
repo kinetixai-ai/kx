@@ -22,11 +22,16 @@ from .resolve import arxiv_id as parse_arxiv_id, base_id
 
 MIN, MAX = 2, 10
 PATH = "/api/research/compare"
+MAX_REPLY = 8 * 1024 * 1024  # same as the cache cap, so a saved reply can always be read back
 _CODE = re.compile(r"https?://(?:github\.com|gitlab\.com|huggingface\.co)/[\w.\-]+/[\w.\-]+", re.I)
 
 
 class CompareError(Exception):
     """A comparison could not be made. The message is safe to show."""
+
+    def __init__(self, message: str = "", *, not_found: bool = False):
+        super().__init__(message)
+        self.not_found = not_found
 
 
 def ids(refs: list[str]) -> list[str]:
@@ -73,12 +78,16 @@ def compare(refs: list[str], *, endpoint: str | None = None, full: bool = False,
             data = json.loads(raw.decode("utf-8")) if raw else None
         except (OSError, ValueError, config.UnsafeFile):
             data = None
-    if data is None or (not offline and refresh):
+    if refresh and offline:
+        raise CompareError("--refresh and --offline cannot be used together.")
+    if data is not None and not isinstance(data, dict):
+        data = None
+    if data is None or refresh:
         if offline:
             raise CompareError("this comparison has not been made on this machine yet. Run it once online.")
         feeds._require_https(ep)
         own = client is None
-        c = client or feeds._feed_client(ep)
+        c = client or feeds._feed_client(ep, max_bytes=MAX_REPLY)
         try:
             r = net.request(c, "GET", ep + PATH, source="KinetixAI compare", allow_404=True,
                             params={"papers": key}, retries=1)
@@ -86,7 +95,7 @@ def compare(refs: list[str], *, endpoint: str | None = None, full: bool = False,
             if own:
                 c.close()
         if r is None:
-            raise CompareError(f"{ep} has no compare service; it needs the current kinetixai.ai.")
+            raise CompareError(f"{ep} has no compare service; it needs the current kinetixai.ai.", not_found=True)
         try:
             data = r.json()
         except ValueError:
@@ -97,12 +106,15 @@ def compare(refs: list[str], *, endpoint: str | None = None, full: bool = False,
         data["cached"] = False
     else:
         data["cached"] = True
+    data.pop("full_text", None)  # only kx writes this part, and only with --full
+    if not isinstance(data.get("summary"), dict):
+        data["summary"] = {}
     if full:
-        data["full_text"] = _full(data, offline=offline)
+        data["full_text"] = _full(data, papers, offline=offline)
     return data
 
 
-def _full(data: dict, *, offline: bool) -> dict:
+def _full(data: dict, asked: list[str], *, offline: bool) -> dict:
     """Per paper: pages that mention each compared dataset and metric, and what the full text holds."""
     from . import reader
     terms = [d.get("name") for d in data.get("datasets") or [] if d.get("name")] + \
@@ -111,11 +123,13 @@ def _full(data: dict, *, offline: bool) -> dict:
                          "name appears, not a judgement of what the paper reports. Check the page.",
                  "papers": {}}
     for p in data.get("papers") or []:
-        ref, aid = p.get("ref"), p.get("arxiv_id")
-        if not aid:
-            continue
+        ref = p.get("ref")
+        aid = parse_arxiv_id(str(p.get("arxiv_id") or ""))
+        aid = base_id(aid) if aid else None
+        if not aid or aid not in asked:
+            continue  # the reply names which papers, never which file: only the ids the user asked for are read
         try:
-            doc = reader.open_doc(aid, offline=offline)
+            doc = reader.open_doc(aid, offline=offline, allow_files=False)
         except (reader.ReaderError, net.SourceError, Exception) as exc:  # noqa: BLE001 - one paper must not stop the rest
             out["papers"][ref] = {"arxiv_id": aid, "error": str(exc)[:200]}
             continue

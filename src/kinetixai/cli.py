@@ -103,8 +103,10 @@ def handled(fn):
         except ValueError as exc:
             output.error(str(exc))
             raise typer.Exit(code=exitcodes.USAGE)
-        except (library.LibraryError, rag_index.RagError, MissingExtra, notes_mod.NotesError,
-                reader.ReaderError, compare_mod.CompareError) as exc:
+        except (notes_mod.NotesError, reader.ReaderError, compare_mod.CompareError) as exc:
+            output.error(str(exc))
+            raise typer.Exit(code=exitcodes.NOT_FOUND if getattr(exc, "not_found", False) else exitcodes.ERROR)
+        except (library.LibraryError, rag_index.RagError, MissingExtra) as exc:
             output.error(str(exc))
             raise typer.Exit(code=exitcodes.ERROR)
         except httpx.InvalidURL:
@@ -335,7 +337,7 @@ def read(
     modes = [bool(outline_), page is not None, section_ is not None, find_ is not None, figures, refs, ask_ is not None]
     if sum(modes) > 1:
         raise ValueError("use one of --outline, --page, --section, --find, --figures, --refs or --ask at a time.")
-    doc = reader.open_doc(paper, refresh=refresh, offline=offline)
+    doc = reader.open_doc(paper, refresh=refresh, offline=_offline(offline))
     mine = notes_mod.for_paper(doc.key)
     if outline_:
         return output.emit_json({"paper": doc.key, "outline": doc.outline}) if json_out else output.outline(doc.outline)
@@ -374,7 +376,7 @@ def compare(
     """Compare papers: which datasets and metrics each names, the results that can be set side by side,
     and (with --full) what each paper's full text holds, with pages. From arXiv abstracts by fixed
     rules (kinetixai.ai's compare service, no account needed); --full is read on this machine."""
-    data = compare_mod.compare(papers, full=full, offline=offline, refresh=refresh)
+    data = compare_mod.compare(papers, full=full, offline=_offline(offline), refresh=refresh)
     if json_out:
         return output.emit_json(data)
     output.compare_view(data)
@@ -425,11 +427,12 @@ def notes_show(note_id: str = typer.Argument(..., metavar="ID"), json_out: bool 
 @notes_app.command("search")
 @handled
 def notes_search(
-    words: str = typer.Argument(..., metavar="WORDS"),
+    words: list[str] = typer.Argument(..., metavar="WORDS..."),
     paper: Optional[str] = typer.Option(None, "--paper"),
     json_out: bool = JSON,
 ) -> None:
     """Notes holding every one of these words (in the text, quote or tags)."""
+    words = " ".join(words)
     hits = notes_mod.search(words, paper=paper)
     return output.emit_json({"query": words, "notes": hits}) if json_out else output.notes_table(hits)
 
@@ -481,7 +484,7 @@ def notes_export(
         config.write_text_atomic(Path(out).expanduser(), text)
         output.console.print(f"[green]wrote[/green] {len(items)} notes to {output.escape(output.tidy_path(out))}")
     else:
-        print(text)
+        print(output.clean(text))  # titles can come from a PDF's metadata: no terminal codes
 
 
 # ── Code, models, datasets ────────────────────────────────────────────────
@@ -1426,6 +1429,10 @@ def mcp(
             output.console.print(f"[green]{verb}[/green] {res['file']}", soft_wrap=True)
             if res["backup"]:
                 output.console.print(f"[dim]previous file saved as {res['backup']}[/dim]", soft_wrap=True)
+            if res.get("dropped_flags"):
+                output.warn(f"the previous setup had {', '.join(res['dropped_flags'])}, which this one does not. "
+                            "Give every flag you want in one command, for example: "
+                            f"kx mcp --config {config_for} {' '.join(res['dropped_flags'] + [a for a in res['entry'].get('args', []) if a.startswith('--')])} --write")
             output.console.print(f"[dim]servers: {', '.join(res['servers'])}. "
                                  f"Restart {mcp_server.CLIENTS[config_for]} to load it.[/dim]", soft_wrap=True)
         return

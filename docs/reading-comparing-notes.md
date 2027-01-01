@@ -86,6 +86,11 @@ model, and `-k 8` for more passages.
 - Scanned PDFs without a text layer have no text to read. kx says so.
 - kx reads at most 60 MiB and 800 pages per PDF, and stops extraction after
   3 minutes (checked after each page).
+- `kx read 1706.03762v1` reads the current version: kx keeps one copy per
+  paper, not one per version.
+- The PDF is read in a separate process that is stopped if it runs too long
+  (and, on Linux, uses too much memory), so a damaged or hostile PDF cannot
+  hang kx or your agent.
 - The paper's text is saved as private files on your machine (see
   [Where things are stored](#where-things-are-stored)).
 
@@ -147,7 +152,8 @@ kx notes export 1706.03762 -f json
 
 A note belongs to a paper: an arXiv id, a DOI (`doi:10.1145/...`), a PDF path,
 or a key from your library. It has one kind (`note`, `highlight`, `question`,
-`todo`), optional page, quote and tags. Limits: 10,000 characters of text,
+`todo`), optional page, quote and tags. On `kx notes add`, `-k` is `--kind`
+(on `kx read`, `-k` is the number of passages). Limits: 10,000 characters of text,
 2,000 of quote, 20 tags (letters, digits, `-` `_` `.` `/`).
 
 Your notes show up where they help:
@@ -163,7 +169,7 @@ website is planned; today the two are separate.
 
 `kx rag index` now also takes:
 
-- **Papers you read with `kx read`** from arXiv: their full text, so
+- **arXiv papers you read with `kx read`**: their full text, so
   `kx rag ask` can answer from whole papers, not only abstracts.
 - **Your notes**, one document per paper.
 
@@ -184,8 +190,10 @@ the notes tools, and only when you start kx with `--notes`.
 | `ask_paper` | The passages of one arXiv paper that best answer a question, with pages |
 
 Agents can read arXiv papers only, never a file on your machine. Each call
-returns at most about 24,000 characters; the agent asks for the next page or
-section for more.
+returns at most about 24,000 characters; the agent asks for the next page,
+section or `offset` for more. An agent may download at most 25 new papers per
+server run, and papers only an agent has read are not added to your RAG index
+until you open them yourself with `kx read`.
 
 Notes need a flag, because they are yours:
 
@@ -195,7 +203,8 @@ Notes need a flag, because they are yours:
 | `kx mcp --notes` | Read and search them (`notes_list`, `notes_search`) |
 | `kx mcp --notes-write` | Also add notes when you ask it to (`notes_add`) |
 
-Add the flag to your client's config with `kx mcp --config CLIENT --notes`.
+Add the flag to your client's config with `kx mcp --config CLIENT --notes --write`
+(with any other flags you use, in the same command).
 There is no tool to edit or delete notes; do that with `kx notes`.
 
 Example requests to your agent:

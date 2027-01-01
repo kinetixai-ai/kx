@@ -22,10 +22,24 @@
   papers only; paths and `file://` refused; about 24,000 characters per
   call). `notes_list` and `notes_search` with `--notes`; `notes_add` with
   `--notes-write`. Notes results are marked untrusted like every other result.
+- Behaviour change for existing MCP setups: `compare_papers`, `read_paper` and
+  `ask_paper` are on by default (public papers only). An agent may download 25
+  new papers per server run, and papers only an agent read are not added to the
+  RAG index until you open them with `kx read`.
+- Safety: PDFs are read in a separate process with a wall-clock limit (and a
+  memory limit on Linux); saved text is used only while its
+  PDF is unchanged; pypdf 7.2 or newer (older releases have published
+  advisories); downloads stay on https arXiv hosts; notes tools take no
+  file paths; reference markers like [3] in a passage are no longer read as
+  citations; the reader's answer labels your notes as notes; `kx compare
+  --full` reads only the papers you named; compare replies are capped at 8 MiB.
+- `KX_OFFLINE` and `--offline` make `kx read` and `kx compare` use no network.
+- Not found (no such note, no PDF on arXiv, no compare service) exits 6.
+- `kx mcp --config CLIENT --write` warns when it drops a flag the previous setup had.
 - Notes refuse invalid tags with a clear message instead of dropping them.
-- `tools/security-selftest`: 37 checks (compare redirect, hostile compare text,
+- `tools/security-selftest`: 38 checks (compare redirect, hostile compare text,
   compare bomb, pipes and devices named .pdf, read_paper path refusal, notes
-  flags).
+  flags and paths, offline read and compare).
 
 ## 0.3.0
 - KinetixAI commands: `kx radar` (Research Radar), `kx explain`, `kx venues

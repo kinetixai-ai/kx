@@ -94,7 +94,7 @@ kx ask "What is RLVR?"
 kx logout                            # revokes the token and forgets it
 ```
 
-Every command takes `--json`, placed after the command (`kx search "rope" --json`,
+Every command takes `--json` (`kx notes export` uses `--format json`), placed after the command (`kx search "rope" --json`,
 not `kx --json search`): ASCII-safe JSON on stdout, errors on stderr.
 
 KinetixAI data comes from versioned feeds on kinetixai.ai, kept on your machine

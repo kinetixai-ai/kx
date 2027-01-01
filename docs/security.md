@@ -63,8 +63,14 @@ the private channel in [SECURITY.md](../SECURITY.md).
    - Paths for people to read show your home folder as `~`.
    - `kx diagnostics` carries no token and no library contents.
 7. **Hostile PDFs.** A paper's PDF is built to hang or exhaust kx.
-   - At most 60 MiB and 800 pages, a cap on text per page, and 3 minutes of
-     extraction (checked after each page).
+   - At most 60 MiB and 800 pages, caps on text per page and in total, and 3 minutes
+     of extraction, in a separate process that is killed at the limit (with a memory
+     limit on Linux). A standalone kx binary reads in-process, with the same caps
+     checked after each page.
+   - pypdf 7.2 or newer: older releases have published memory-exhaustion and other
+     advisories (for example CVE-2025-55197, fixed in 6.0.0).
+   - An agent may download 25 new papers per server run; papers only an agent read are
+     not added to the RAG index.
    - Only regular files are read: a pipe or device named `.pdf` is refused at once.
    - Saved text is private (0600) and read again when a local file's bytes change.
 8. **Crashes and odd input.**
@@ -93,7 +99,7 @@ python -m pytest -q
 
 `tools/security-selftest/run.py` runs the installed kx against two local fake sites
 (`good.test` and `evil.test`, with their own throwaway certificate authority) and a
-recording proxy, and checks 37 attacks end to end. These include:
+recording proxy, and checks 38 attacks end to end. These include:
 
 - token routing, including `KX_TOKEN_ENDPOINT` and stored tokens;
 - redirects on four API routes and on feeds (to another host, and down to http);
@@ -106,13 +112,14 @@ recording proxy, and checks 37 attacks end to end. These include:
 - every MCP tool over a real stdio session: no token, no home path, everything
   marked untrusted, nothing reaching evil.test, no file outside the indexed folder;
 - `kx compare` redirects, hostile compare text and a compare bomb;
-- `read_paper` refusing paths, and the notes flags;
+- `read_paper` refusing paths, the notes flags, and notes tools never revealing
+  whether a file exists;
 - pipes and devices named `.pdf`;
 - 108 odd inputs with no traceback.
 
 ```bash
 sudo sh -c 'echo "127.0.0.1 good.test evil.test" >> /etc/hosts'
-python tools/security-selftest/run.py          # expect: 37/37 passed
+python tools/security-selftest/run.py          # expect: 38/38 passed
 sudo sed -i '' '/good.test evil.test/d' /etc/hosts   # macOS; on Linux: sudo sed -i ...
 ```
 

@@ -29,6 +29,9 @@ VERSION = 1
 MAX_PDF_BYTES = 60 * 1024 * 1024
 MAX_PAGES = 800
 MAX_PAGE_CHARS = 400_000
+MAX_TOTAL_CHARS = 20_000_000
+AGENT_NEW_PAPERS = 25  # new arXiv downloads one MCP server process may make for an agent
+MAX_WORKER_MEMORY = 3 * 1024 * 1024 * 1024  # address space for the PDF reader process (Linux)
 EXTRACT_SECONDS = 180.0
 DOWNLOAD_DEADLINE = 180.0
 PDF_URL = "https://arxiv.org/pdf/{}"
@@ -51,6 +54,10 @@ _DOI_IN = re.compile(r"\b(10\.\d{4,9}/[^\s\"<>]+[^\s\"<>.,;)\]])")
 class ReaderError(Exception):
     """A paper could not be read. The message is safe to show."""
 
+    def __init__(self, message: str = "", *, not_found: bool = False):
+        super().__init__(message)
+        self.not_found = not_found
+
 
 @dataclass
 class Doc:
@@ -64,6 +71,7 @@ class Doc:
     references: list[dict] = field(default_factory=list)   # {n, text, arxiv_id, doi}
     pdf_sha256: str = ""
     read_at: str = ""
+    by_agent: bool = False           # read only through an MCP tool: not added to the RAG index
     version: int = VERSION
 
     @property
@@ -132,17 +140,32 @@ def key_of(ref: str) -> tuple[str, str | None, Path | None]:
     if is_pdf:
         real = p.resolve()
         digest = hashlib.sha256(str(real).encode()).hexdigest()[:12]
-        return f"file:{real.stem[:40]}-{digest}", None, real
+        stem = re.sub(r"[^\w.\-]+", "_", real.stem)[:40].strip("_.") or "pdf"
+        return f"file:{stem}-{digest}", None, real
     raise ReaderError(f"give an arXiv id or link (like 1706.03762) or the path to a PDF; {ref[:80]!r} is neither.")
 
 
 def open_doc(ref: str, *, refresh: bool = False, offline: bool = False, client=None,
-             allow_files: bool = True) -> Doc:
+             allow_files: bool = True, agent: bool = False) -> Doc:
     """The paper's full text: from the saved copy, or read now. allow_files=False refuses local paths
-    (agents may name only arXiv papers)."""
+    (agents may name only arXiv papers). agent=True: an MCP call, counted against AGENT_NEW_PAPERS and
+    kept out of the RAG index until the user reads the paper themselves."""
+    if refresh and offline:
+        raise ReaderError("--refresh and --offline cannot be used together.")
     key, aid, path = key_of(ref)
     if path is not None and not allow_files:
         raise ReaderError("only arXiv papers can be read here (an id like 1706.03762), not files on this machine.")
+    doc = _open(key, aid, path, refresh=refresh, offline=offline, client=client, agent=agent)
+    if doc.by_agent and not agent:
+        doc.by_agent = False  # the user read it: from now on it is theirs, and indexed
+        _save(doc)
+    return doc
+
+
+_agent_new: list[str] = []  # papers this process downloaded for an agent
+
+
+def _open(key, aid, path, *, refresh, offline, client, agent) -> Doc:
     if path is not None:
         data = _read_local(path)
         if not refresh:
@@ -151,16 +174,35 @@ def open_doc(ref: str, *, refresh: bool = False, offline: bool = False, client=N
             if cached is not None and cached.pdf_sha256 == hashlib.sha256(data).hexdigest():
                 return cached
         title = path.stem
-    elif not refresh and (cached := _load_cached(key)) is not None:
+    elif not refresh and (cached := _load_cached(key)) is not None and _matches_saved_pdf(cached):
         return cached
     if path is None:
+        if agent and not _pdf_path(aid).is_file():
+            if len(_agent_new) >= AGENT_NEW_PAPERS:
+                raise ReaderError(f"this session already downloaded {AGENT_NEW_PAPERS} new papers for the agent; "
+                                  "read more with kx read, or restart the MCP server.")
+            _agent_new.append(aid)
         data = _get_arxiv_pdf(aid, offline=offline, refresh=refresh, client=client)
         title = None
     doc = _parse(key, data, source="arxiv" if aid else "file", aid=aid, title=title)
+    doc.by_agent = agent
     if aid:
-        doc.title = _arxiv_title(aid, client) or doc.title or aid  # arXiv's own title when it answers
+        # arXiv's own title when it answers; offline, the PDF's.
+        doc.title = (None if offline else _arxiv_title(aid, client)) or doc.title or aid
     _save(doc)
     return doc
+
+
+def _matches_saved_pdf(doc: Doc) -> bool:
+    """Saved arXiv text is used only while the PDF it was read from is still the saved one, so a
+    text file dropped into the reader folder cannot pass as a paper."""
+    if doc.source != "arxiv" or not doc.arxiv_id:
+        return False
+    try:
+        data = config.read_private_bytes(_pdf_path(doc.arxiv_id), MAX_PDF_BYTES, follow=False)
+    except (OSError, config.UnsafeFile):
+        return False
+    return bool(data) and hashlib.sha256(data).hexdigest() == doc.pdf_sha256
 
 
 def _read_local(path: Path) -> bytes:
@@ -191,19 +233,32 @@ def _get_arxiv_pdf(aid: str, *, offline: bool, refresh: bool, client) -> bytes:
     if offline:
         raise ReaderError(f"arXiv {aid} has not been read on this machine yet. Run it once online.")
     own = client is None
-    c = client or net.client(max_bytes=MAX_PDF_BYTES, deadline=DOWNLOAD_DEADLINE)
+    c = client or _arxiv_client()
     try:
         r = net.request(c, "GET", PDF_URL.format(aid), source=SOURCE, allow_404=True)
     finally:
         if own:
             c.close()
     if r is None:
-        raise ReaderError(f"arXiv has no PDF for {aid}.")
+        raise ReaderError(f"arXiv has no PDF for {aid}.", not_found=True)
     data = r.content
     if not data.startswith(b"%PDF"):
         raise ReaderError(f"arXiv did not return a PDF for {aid}.")
     _write_bytes(saved, data)
     return data
+
+
+def _arxiv_client():
+    """Downloads stay on https arXiv hosts, redirects included."""
+    c = net.client(max_bytes=MAX_PDF_BYTES, deadline=DOWNLOAD_DEADLINE)
+
+    def arxiv_only(request) -> None:
+        host = (request.url.host or "").lower()
+        if request.url.scheme != "https" or not (host == "arxiv.org" or host.endswith(".arxiv.org")):
+            raise net.SourceError(SOURCE, f"arXiv tried to send kx to another address ({request.url.scheme}://"
+                                          f"{host}); kx does not follow it.")
+    c.event_hooks = {"request": [arxiv_only], "response": list(c.event_hooks.get("response", []))}
+    return c
 
 
 def _write_bytes(path: Path, data: bytes) -> None:
@@ -248,59 +303,116 @@ def _clean(text: str) -> str:
 
 
 def _parse(key: str, data: bytes, *, source: str, aid: str | None, title: str | None) -> Doc:
-    try:
-        from pypdf import PdfReader
-        from pypdf.errors import PdfReadError
-    except ImportError:
-        raise MissingExtra('reading papers needs pypdf: pipx inject kinetixai pypdf  (or pip install "kinetixai[rag]")')
-    try:
-        reader = PdfReader(io.BytesIO(data))
-        n = len(reader.pages)
-    except (PdfReadError, ValueError, KeyError, TypeError, OSError) as exc:
-        raise ReaderError(f"the PDF could not be read ({type(exc).__name__}).")
-    if n > MAX_PAGES:
-        raise ReaderError(f"the PDF has {n} pages; kx reads at most {MAX_PAGES}.")
-    started = time.monotonic()
-    pages: list[str] = []
-    for i, page in enumerate(reader.pages):
-        if time.monotonic() - started > EXTRACT_SECONDS:
-            raise ReaderError(f"reading the PDF took longer than {int(EXTRACT_SECONDS)} s; stopped at page {i + 1}.")
-        try:
-            txt = page.extract_text() or ""
-        except Exception:  # noqa: BLE001 - one bad page must not stop the rest
-            txt = ""
-        pages.append(_clean(txt)[:MAX_PAGE_CHARS])
+    raw = _extract(data)
+    pages = raw["pages"]
     if not any(p.strip() for p in pages):
         raise ReaderError("the PDF has no text layer (it may be scanned images); kx cannot read it.")
-    doc = Doc(key=key, title=_title(reader, pages, title), source=source, arxiv_id=aid, pages=pages,
-              pdf_sha256=hashlib.sha256(data).hexdigest(),
+    doc = Doc(key=key, title=_title(raw.get("meta_title") or "", pages, title), source=source, arxiv_id=aid,
+              pages=pages, pdf_sha256=hashlib.sha256(data).hexdigest(),
               read_at=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
-    doc.outline = _outline(reader, pages)
+    doc.outline = _outline(raw.get("outline") or [], pages)
     doc.figures = _figures(pages)
     doc.references = _references(pages, doc.outline)
     return doc
 
 
-def _title(reader, pages: list[str], given: str | None) -> str:
+def _extract(data: bytes) -> dict:
+    """pypdf's work, in a child process where possible: a hostile PDF that loops or eats memory is
+    stopped by a wall-clock limit (and a memory limit on Linux) and cannot hang kx or the MCP server.
+    A frozen kx binary has no separate Python, so it extracts in-process (page and time caps still hold)."""
+    try:
+        import pypdf  # noqa: F401
+    except ImportError:
+        raise MissingExtra('reading papers needs pypdf: pipx inject kinetixai pypdf  (or pip install "kinetixai[rag]")')
+    import sys
+    if getattr(sys, "frozen", False) or os.environ.get("KX_PDF_IN_PROCESS") == "1":
+        return extract_pages(data)
+    import subprocess
+    root = str(Path(__file__).resolve().parent.parent)
+    code = f"import sys; sys.path[0] = {root!r}; from kinetixai.reader import _worker_main; _worker_main()"
+    try:
+        r = subprocess.run([sys.executable, "-E", "-c", code], input=data, capture_output=True,
+                           timeout=EXTRACT_SECONDS + 5)
+    except subprocess.TimeoutExpired:
+        raise ReaderError(f"reading the PDF took longer than {int(EXTRACT_SECONDS)} s; kx stopped it.")
+    except OSError as exc:
+        raise ReaderError(f"could not start the PDF reader ({type(exc).__name__}).")
+    try:
+        out = json.loads(r.stdout.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        out = None
+    if r.returncode != 0 or not isinstance(out, dict):
+        raise ReaderError("the PDF could not be read (the reader stopped: it may be damaged, or too large to read "
+                          "safely).")
+    if out.get("error"):
+        raise ReaderError(str(out["error"])[:300])
+    if not isinstance(out.get("pages"), list) or not all(isinstance(p, str) for p in out["pages"]):
+        raise ReaderError("the PDF could not be read.")
+    return out
+
+
+def _worker_main() -> None:  # pragma: no cover - runs in the child process
+    import sys
+    try:
+        import resource
+        limit = MAX_WORKER_MEMORY
+        resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
+    except (ImportError, ValueError, OSError, AttributeError):
+        pass  # not on this platform (Windows; macOS ignores RLIMIT_AS): the wall-clock limit still holds
+    data = sys.stdin.buffer.read(MAX_PDF_BYTES + 1)
+    try:
+        out = extract_pages(data)
+    except ReaderError as exc:
+        out = {"error": str(exc)}
+    except MemoryError:
+        out = {"error": "the PDF needs too much memory to read safely."}
+    sys.stdout.write(json.dumps(out))
+
+
+def extract_pages(data: bytes) -> dict:
+    """{pages, meta_title, outline} from PDF bytes, with the page, per-page, total and time caps."""
+    if len(data) > MAX_PDF_BYTES:
+        raise ReaderError(f"that PDF is larger than {MAX_PDF_BYTES // (1024 * 1024)} MiB.")
+    from pypdf import PdfReader
+    from pypdf.errors import PdfReadError
+    try:
+        reader = PdfReader(io.BytesIO(data))
+        n = len(reader.pages)
+    except (PdfReadError, ValueError, KeyError, TypeError, OSError, RecursionError) as exc:
+        raise ReaderError(f"the PDF could not be read ({type(exc).__name__}).")
+    if n > MAX_PAGES:
+        raise ReaderError(f"the PDF has {n} pages; kx reads at most {MAX_PAGES}.")
+    started = time.monotonic()
+    pages: list[str] = []
+    total = 0
+    for i, page in enumerate(reader.pages):
+        if time.monotonic() - started > EXTRACT_SECONDS:
+            raise ReaderError(f"reading the PDF took longer than {int(EXTRACT_SECONDS)} s; stopped at page {i + 1}.")
+        try:
+            txt = page.extract_text() or ""
+        except MemoryError:
+            raise
+        except Exception:  # noqa: BLE001 - one bad page must not stop the rest
+            txt = ""
+        txt = _clean(txt)[:MAX_PAGE_CHARS]
+        total += len(txt)
+        if total > MAX_TOTAL_CHARS:
+            raise ReaderError(f"the PDF has more than {MAX_TOTAL_CHARS // 1_000_000} million characters of text.")
+        pages.append(txt)
     try:
         meta = (reader.metadata.title or "").strip() if reader.metadata else ""
     except Exception:  # noqa: BLE001
         meta = ""
-    if meta and len(meta) > 8 and not meta.lower().startswith(("microsoft word", "untitled")):
-        return _clean(meta)[:300]
-    if given:
-        return given
-    for line in (pages[0] if pages else "").splitlines():
-        if len(line) > 8 and not re.search(r"arxiv|preprint|@|\d{4}\.\d{4}", line, re.I):
-            return line[:300]
-    return ""
+    return {"pages": pages, "meta_title": _clean(str(meta))[:300], "outline": _pdf_outline(reader)}
 
 
-def _outline(reader, pages: list[str]) -> list[dict]:
+def _pdf_outline(reader) -> list[dict]:
     out: list[dict] = []
     try:
         def walk(items, level):
             for it in items:
+                if len(out) >= 300:
+                    return
                 if isinstance(it, list):
                     walk(it, level + 1)
                     continue
@@ -313,7 +425,23 @@ def _outline(reader, pages: list[str]) -> list[dict]:
                     out.append({"title": title, "page": page, "level": level})
         walk(reader.outline or [], 1)
     except Exception:  # noqa: BLE001 - many PDFs have no usable outline
-        out = []
+        return []
+    return out
+
+
+def _title(meta: str, pages: list[str], given: str | None) -> str:
+    if meta and len(meta) > 8 and not meta.lower().startswith(("microsoft word", "untitled")):
+        return _clean(meta)[:300]
+    if given:
+        return given
+    for line in (pages[0] if pages else "").splitlines():
+        if len(line) > 8 and not re.search(r"arxiv|preprint|@|\d{4}\.\d{4}", line, re.I):
+            return line[:300]
+    return ""
+
+
+def _outline(pdf_outline: list[dict], pages: list[str]) -> list[dict]:
+    out = [o for o in pdf_outline if isinstance(o, dict) and o.get("title") and isinstance(o.get("page"), int)]
     if len(out) >= 3:
         return _numbered(out[:300])
     # No outline in the PDF: section headings from the text (numbered, or the usual names).
@@ -527,19 +655,34 @@ def _llm_answer(doc: Doc, q: str, picked: list[dict], *, model: str | None, conf
     if not rag_index.ollama_allowed(cfg, confined=confined):
         return {"note": "Ollama is not on this machine and allow_remote_ollama is off; passages only."}
     model = model or cfg.get("ollama_model")
-    ctx = "\n\n".join(rag_index._fence({"n": p["n"], "title": doc.title, "page": p.get("page"), "text": p["text"]}) for p in picked)
+    def source(p):
+        # The user's notes are marked as notes, so the answer never presents a note as the paper's finding.
+        return f"the user's own note on {doc.key}" if p.get("note_id") else doc.title
+    ctx = "\n\n".join(rag_index._fence({"n": p["n"], "title": source(p), "page": p.get("page"), "text": p["text"]})
+                       for p in picked)
+    has_notes = any(p.get("note_id") for p in picked)
+    head = ("Passages from one paper, and the user's own notes on it (their source says so; a note is the "
+            "user's view, not the paper's finding, so say \"your note\" when you use one)" if has_notes
+            else "Passages from one paper")
     messages = [{"role": "system", "content": rag_index.SYSTEM},
-                {"role": "user", "content": f"Passages from one paper:\n\n{ctx}\n\nQuestion: {q}"}]
+                {"role": "user", "content": f"{head}:\n\n{ctx}\n\nQuestion: {q}"}]
     try:
         import httpx
         with ollama.client(url, httpx.Timeout(rag_index.ANSWER_TIMEOUT), deadline=rag_index.ANSWER_DEADLINE) as cl:
             answer = ollama.chat(url, model, messages, cl) or None
+    except net.SourceError as exc:
+        return {"note": f"{str(exc).replace(url, config.redact_url(url))} Passages only.",
+                "local": ollama.is_local(url), "sent_to_ollama": ["question and passages"]}
     except Exception as exc:  # noqa: BLE001 - passages still answer the question
-        return {"note": f"Ollama did not answer ({type(exc).__name__}); passages only."}
+        return {"note": f"Ollama did not answer ({type(exc).__name__}; is the model {model} pulled?). Passages only.",
+                "local": ollama.is_local(url), "sent_to_ollama": ["question and passages"]}
     cites = rag_index.check_citations(answer, picked)
-    out = {"answer": answer, "model": model, "citations_checked": cites}
+    out = {"answer": answer, "model": model, "citations_checked": cites, "local": ollama.is_local(url),
+           "sent_to_ollama": ["question and passages" + (" and your notes" if has_notes else "")]}
     if answer and cites["unknown"]:
         out["note"] = f"The answer cites passages {cites['unknown']} that were not given: check it against the passages."
+    elif answer and not cites["cited"]:
+        out["note"] = "The answer cites no passage: check it against the passages."
     return out
 
 

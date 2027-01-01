@@ -1,6 +1,6 @@
 """0.3.0 on top of the 0.2.2 hardening: the new KinetixAI tools and feeds keep 0.2.2's rules.
 
-- The six MCP tools that read kinetixai.ai fail closed (isError, nothing sent) when the settings
+- The MCP tools that read kinetixai.ai (six in 0.3.0, seven with compare_papers in 0.4.0) fail closed (isError, nothing sent) when the settings
   file or the endpoint is refused, instead of falling back to the public site.
 - find_researcher reads OpenAlex only, so it is not one of them.
 - library_search and rag_ask stay off unless the server is started with their flags.

@@ -215,7 +215,7 @@ sudo sh -c 'echo "127.0.0.1 good.test evil.test" >> /etc/hosts'
 cd "$KXT/src" && python tools/security-selftest/run.py
 ```
 
-Expect `37/37 passed` and exit code 0. It checks that the token never reaches a
+Expect `38/38 passed` and exit code 0. It checks that the token never reaches a
 changed endpoint or a redirect, feeds never leave their site or drop to http,
 offline mode makes no connection, response bombs and slow servers stop, escape
 codes and `file://` links from feeds are harmless, no output shows a secret,

@@ -620,11 +620,12 @@ def reader_card(doc, notes_count: int = 0) -> None:
         console.print()
         outline(doc.outline[:40])
         if len(doc.outline) > 40:
-            console.print(f"[dim]  … {len(doc.outline) - 40} more: kx read {escape(doc.arxiv_id or doc.key)} --outline[/dim]")
+            console.print(f"[dim]  … {len(doc.outline) - 40} more: kx read {escape(doc.arxiv_id or 'FILE.pdf')} --outline[/dim]")
     console.print()
-    ref = escape(doc.arxiv_id or doc.key)
+    ref = escape(doc.arxiv_id or "FILE.pdf")  # a local file is named by its path again, not its key
+    note_ref = escape(doc.arxiv_id or doc.key)
     console.print(f"[dim]Next: kx read {ref} --section 3  ·  --find WORDS  ·  --ask \"QUESTION\"  ·  "
-                  f"--figures  ·  --refs  ·  kx notes add {ref} \"...\"[/dim]", soft_wrap=True)
+                  f"--figures  ·  --refs  ·  kx notes add {note_ref} \"...\"[/dim]", soft_wrap=True)
 
 
 def outline(items: list[dict]) -> None:

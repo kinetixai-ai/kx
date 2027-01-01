@@ -75,7 +75,7 @@ def _origin(url) -> tuple:
     return (u.scheme, u.host, u.port)
 
 
-def _feed_client(ep: str) -> httpx.Client:
+def _feed_client(ep: str, max_bytes: int | None = None) -> httpx.Client:
     """The client feeds are fetched with: direct (no proxy) for a loopback endpoint, a total deadline,
     and every request, redirects included, kept to the endpoint's own scheme, host and port, so a
     redirect can never take kx to another site or down to plain http."""
@@ -87,7 +87,8 @@ def _feed_client(ep: str) -> httpx.Client:
             raise net.SourceError(SOURCE, f"the feed tried to move to another address ({request.url.scheme}://"
                                           f"{request.url.host}); kx does not follow it.")
 
-    c = net.client(headers={"Accept": "application/json"}, direct=is_loopback(ep), deadline=FEED_DEADLINE)
+    c = net.client(headers={"Accept": "application/json"}, direct=is_loopback(ep), deadline=FEED_DEADLINE,
+                   **({"max_bytes": max_bytes} if max_bytes else {}))
     c.event_hooks = {"request": [same_site], "response": list(c.event_hooks.get("response", []))}
     return c
 

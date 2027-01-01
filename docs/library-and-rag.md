@@ -71,7 +71,8 @@ trust.
 ### Papers you read, and your notes
 
 `kx rag index` also adds the full text of arXiv papers you opened with
-`kx read`, and your notes from `kx notes` (one document per paper). So
+`kx read` (not those only an agent read), and your notes from `kx notes` (one
+document per paper). So
 `kx rag ask` can answer from whole papers and from what you wrote. A local PDF
 you only opened with `kx read` is not added; add it to the library or index
 its folder. Agents using `rag_ask` never get your notes; see

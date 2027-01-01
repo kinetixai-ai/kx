@@ -30,6 +30,10 @@ _TAG = re.compile(r"^[\w][\w.\-/]{0,39}$", re.UNICODE)
 class NotesError(Exception):
     """A note could not be saved or found. The message is safe to show."""
 
+    def __init__(self, message: str = "", *, not_found: bool = False):
+        super().__init__(message)
+        self.not_found = not_found
+
 
 def notes_path() -> Path:
     return config.data_dir() / "notes.json"
@@ -43,8 +47,10 @@ def _clean(text, limit: int) -> str:
     return _CONTROLS.sub("", str(text or "")).strip()[:limit]
 
 
-def paper_key(ref: str) -> str:
-    """The key a note is filed under: arxiv:<id>, doi:<doi>, a library key, or a reader file key."""
+def paper_key(ref: str, *, allow_paths: bool = True) -> str:
+    """The key a note is filed under: arxiv:<id>, doi:<doi>, a library key, or a reader file key.
+    allow_paths=False (agents): never looks at the filesystem, so a note lookup cannot tell an agent
+    whether a file exists."""
     ref = (ref or "").strip()
     if not ref:
         raise NotesError("say which paper the note is for (an arXiv id, a DOI or a library key).")
@@ -54,8 +60,10 @@ def paper_key(ref: str) -> str:
     d = parse_doi(ref)
     if d:
         return f"doi:{d.lower()}"
-    if re.fullmatch(r"(?:local|file|doi|arxiv):[\w.\-/:]{1,120}", ref):
+    if re.fullmatch(r"(?:local|file|arxiv):[\w.\-]{1,120}", ref) or re.fullmatch(r"doi:10\.[\w.\-/:]{1,120}", ref):
         return ref
+    if not allow_paths:
+        raise NotesError("paper must be an arXiv id, a DOI or a note key (like arxiv:1706.03762).")
     p = Path(ref).expanduser()
     try:
         if p.suffix.lower() == ".pdf" and p.is_file():
@@ -92,7 +100,11 @@ def save(items: list[dict]) -> Path:
     if len(items) > MAX_NOTES:
         raise NotesError(f"kx keeps at most {MAX_NOTES} notes.")
     path = notes_path()
-    config.write_text_atomic(path, json.dumps({"version": 1, "notes": items}, ensure_ascii=False, indent=1), private=True)
+    text = json.dumps({"version": 1, "notes": items}, ensure_ascii=False, indent=1)
+    if len(text.encode("utf-8")) > MAX_FILE:
+        # Never write a file that kx could not open again.
+        raise NotesError(f"the notes file would pass {MAX_FILE // (1024 * 1024)} MiB; export and remove some notes first.")
+    config.write_text_atomic(path, text, private=True)
     return path
 
 
@@ -156,6 +168,7 @@ def edit(note_id: str, *, text: str | None = None, tags: list[str] | None = None
     if page is not None:
         n["page"] = int(page) if page else None
     if kind is not None:
+        kind = kind.strip().lower()
         if kind not in KINDS:
             raise NotesError(f"kind must be one of: {', '.join(KINDS)}.")
         n["kind"] = kind
@@ -173,21 +186,21 @@ def remove(note_id: str) -> dict:
 
 
 def select(items: list[dict] | None = None, *, paper: str | None = None, tag: str | None = None,
-           kind: str | None = None) -> list[dict]:
+           kind: str | None = None, allow_paths: bool = True) -> list[dict]:
     items = load() if items is None else items
-    key = paper_key(paper) if paper else None
+    key = paper_key(paper, allow_paths=allow_paths) if paper else None
     out = [n for n in items if (not key or n["paper"] == key) and (not tag or tag.lstrip("#") in (n.get("tags") or []))
            and (not kind or n.get("kind") == kind)]
     return sorted(out, key=lambda n: (n["paper"], n.get("page") or 0, n["created"]))
 
 
-def search(query: str, *, paper: str | None = None, limit: int = 20) -> list[dict]:
+def search(query: str, *, paper: str | None = None, limit: int = 20, allow_paths: bool = True) -> list[dict]:
     """Notes whose text, quote or tags hold every word of the query (case-insensitive)."""
     words = [w for w in re.findall(r"\w+", (query or "").lower()) if len(w) > 1]
     if not words:
         raise NotesError("give words to search for.")
     hits = []
-    for n in select(paper=paper):
+    for n in select(paper=paper, allow_paths=allow_paths):
         hay = " ".join([n.get("text") or "", n.get("quote") or "", " ".join(n.get("tags") or [])]).lower()
         if all(w in hay for w in words):
             hits.append(n)
