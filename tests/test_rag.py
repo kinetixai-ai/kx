@@ -73,7 +73,7 @@ class FakeOllama:
     """Stands in for a local Ollama: 3-dim embeddings keyed on a few words."""
     def __init__(self, monkeypatch, url_models=("llama3.1:latest", "nomic-embed-text:latest")):
         self.chats = []
-        monkeypatch.setattr(ollama, "models", lambda url, client=None: list(url_models))
+        monkeypatch.setattr(ollama, "models", lambda url, client=None, why=None: list(url_models))
         monkeypatch.setattr(ollama, "embed", self.embed)
         monkeypatch.setattr(ollama, "chat", self.chat)
 
@@ -100,7 +100,7 @@ def test_hybrid_retrieval_and_local_answer_with_ollama(monkeypatch):
     assert out["retrieval"] == "hybrid" and out["model"] == "llama3.1"
     assert out["answer"].endswith("[1].") and out["local"] is True
     url, model, messages = fake.chats[0]
-    assert url == "http://localhost:11434" and "[1]" in messages[1]["content"]
+    assert url == "http://localhost:11434" and '<passage n="1"' in messages[1]["content"]
 
 
 def test_embeddings_are_cached_between_builds(monkeypatch):
@@ -126,6 +126,12 @@ def test_remote_ollama_is_flagged_not_private(monkeypatch):
     FakeOllama(monkeypatch)
     config.set_value("ollama_url", "http://gpu-box.lan:11434")
     _seed()
+    # Without allow_remote_ollama nothing goes to the remote Ollama, from the CLI either.
+    summary = rag.build()
+    assert summary["embeddings"] is None and any("allow_remote_ollama" in w for w in summary["warnings"])
+    out = rag.ask("attention", k=1)
+    assert out["local"] is True and out["answer"] is None and "allow_remote_ollama" in out["note"]
+    config.set_value("allow_remote_ollama", True)
     rag.build()
     out = rag.ask("attention", k=1)
     assert out["local"] is False

@@ -26,7 +26,7 @@ def pdf_pages(path: Path) -> list[tuple[int, str]]:
         from pypdf import PdfReader
     except ImportError:
         raise MissingExtra('reading PDFs needs pypdf: pipx inject kinetixai pypdf  (or pip install "kinetixai[rag]")')
-    reader = PdfReader(str(path))
+    reader = PdfReader(path if hasattr(path, "read") else str(path))
     out = []
     for i, page in enumerate(reader.pages, 1):
         try:
@@ -37,6 +37,17 @@ def pdf_pages(path: Path) -> list[tuple[int, str]]:
         if txt:
             out.append((i, txt))
     return out
+
+
+def pages_from_bytes(suffix: str, data: bytes) -> list[tuple[int | None, str]]:
+    """Like file_pages, for bytes already read through a checked handle."""
+    suffix = suffix.lower()
+    if suffix == ".pdf":
+        import io
+        return list(pdf_pages(io.BytesIO(data)))
+    if suffix in TEXT_SUFFIXES:
+        return [(None, data.decode("utf-8", errors="replace"))]
+    return []
 
 
 def file_pages(path: Path) -> list[tuple[int | None, str]]:

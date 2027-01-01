@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import shutil
 import unicodedata
@@ -18,6 +19,7 @@ from . import config
 from .models import Paper
 
 VERSION = 1
+MAX_LIBRARY_BYTES = 64 * 1024 * 1024
 
 
 def library_path() -> Path:
@@ -63,19 +65,26 @@ def key_for(p: Paper, file: Path | None = None) -> str:
 
 def load() -> list[dict]:
     path = library_path()
-    if not path.is_file():
-        return []
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
-        raise LibraryError(f"could not read {path} ({exc.__class__.__name__}). Fix or move the file.")
+        raw = config.read_private_bytes(path, MAX_LIBRARY_BYTES)
+    except config.UnsafeFile as exc:
+        # No path in the message: it can reach an agent over MCP.
+        raise LibraryError(f"the library file {exc}. kx will not use it until that is fixed; "
+                           "nothing was changed or deleted.")
+    if raw is None:
+        return []
+    config.tighten_dir(path.parent)
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except ValueError as exc:
+        raise LibraryError(f"could not read the library file ({exc.__class__.__name__}). Fix or move it.")
     items = data.get("papers") if isinstance(data, dict) else data
     return [i for i in (items or []) if isinstance(i, dict) and i.get("key")]
 
 
 def save(items: list[dict]) -> Path:
     path = library_path()
-    config.write_text_atomic(path, json.dumps({"version": VERSION, "papers": items}, indent=2, ensure_ascii=False) + "\n")
+    config.write_text_atomic(path, json.dumps({"version": VERSION, "papers": items}, indent=2, ensure_ascii=False) + "\n", private=True)
     return path
 
 
@@ -171,13 +180,44 @@ def from_local_pdf(path: Path, copy: bool = False) -> tuple[Paper, Path]:
         pass
     dest = path
     if copy:
-        pdf_dir().mkdir(parents=True, exist_ok=True)
+        config.make_private_dirs(pdf_dir())
+        config.tighten_dir(config.data_dir())
+        config.tighten_dir(pdf_dir())
         # The content hash in the name means two different files called
         # paper.pdf never overwrite each other's copy.
         dest = pdf_dir() / f"{path.stem}-{file_digest(path)[:10]}{path.suffix}"
         if dest.resolve() != path and not dest.exists():
             shutil.copy2(path, dest)
+            os.chmod(dest, 0o600)  # copy2 keeps the source's mode; the copy is private
     return Paper(title=title, authors=authors, source="local file"), dest
+
+
+class ImportPathRefused(LibraryError):
+    """A pdf_path in an import file that points outside the file's own folder."""
+
+
+def imported_pdf(raw: str, base: Path, known: set[str] | None = None) -> Path:
+    """A pdf_path from an import file, which may come from someone else. Accepted: a .pdf inside the
+    import file's own folder (or below it), inside kx's own PDF folder, or one already attached in
+    your library (your own `kx library export` on this machine). Anything else, an absolute path,
+    `~`, `..` or a symlink out of those places, is refused, so a shared file cannot pull a private
+    document into the library and, from there, into `kx rag` answers. `kx library add --pdf`
+    attaches any other file."""
+    if raw.startswith("~"):
+        raise ImportPathRefused(f"pdf_path {raw!r} is refused: paths in an import file must stay inside its folder.")
+    pdf = Path(raw)
+    target = (pdf if pdf.is_absolute() else base / pdf).resolve()
+    if target.suffix.lower() != ".pdf":
+        raise ImportPathRefused(f"pdf_path {raw!r} is refused: only .pdf files can be attached from an import file.")
+    if str(target) in (known or set()):
+        return target
+    for root in (base, pdf_dir().resolve()):
+        try:
+            target.relative_to(root)
+            return target
+        except ValueError:
+            continue
+    raise ImportPathRefused(f"pdf_path {raw!r} is refused: paths in an import file must stay inside its folder.")
 
 
 def read_import_file(path: Path) -> list[tuple[Paper, dict]]:
@@ -194,6 +234,10 @@ def read_import_file(path: Path) -> list[tuple[Paper, dict]]:
         raise LibraryError(f"{path} must hold a paper object or a list of them.")
     out = []
     base = Path(path).expanduser().resolve().parent
+    try:
+        known = {str(Path(e["pdf_path"]).resolve()) for e in load() if e.get("pdf_path")}
+    except LibraryError:
+        known = set()
     for d in data:
         if isinstance(d, dict) and (d.get("title") or d.get("arxiv_id") or d.get("doi")):
             raw_tags = d.get("tags") or []
@@ -201,9 +245,12 @@ def read_import_file(path: Path) -> list[tuple[Paper, dict]]:
                 raw_tags = [t.strip() for t in raw_tags.split(",")]
             elif not isinstance(raw_tags, list):
                 raw_tags = [raw_tags]
-            extras = {"tags": [str(t) for t in raw_tags if str(t).strip()], "pdf_path": None}
+            extras = {"tags": [str(t) for t in raw_tags if str(t).strip()], "pdf_path": None, "warning": None}
             if d.get("pdf_path"):
-                pdf = Path(str(d["pdf_path"])).expanduser()
-                extras["pdf_path"] = pdf if pdf.is_absolute() else base / pdf
+                try:
+                    extras["pdf_path"] = imported_pdf(str(d["pdf_path"]), base, known)
+                except ImportPathRefused as exc:
+                    # The paper is still imported; only its attachment is left off.
+                    extras["warning"] = f"{d.get('title') or d.get('arxiv_id') or d.get('doi')}: {exc} The paper was added without it."
             out.append((Paper.from_dict(d), extras))
     return out

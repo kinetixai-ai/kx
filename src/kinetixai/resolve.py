@@ -7,13 +7,14 @@ import httpx
 
 from . import net
 from .models import Paper
-from .sources import arxiv, openalex, semantic_scholar
+from .sources import arxiv, crossref, openalex
 
 _NEW = r"\d{4}\.\d{4,5}(?:v\d+)?"
 _OLD = r"[a-z][a-z\-]*(?:\.[A-Z]{2})?/\d{7}(?:v\d+)?"
 ARXIV_RE = re.compile(rf"^(?:{_NEW}|{_OLD})$")
 _IN_URL = re.compile(rf"(?:arxiv\.org/(?:abs|pdf|html)/|huggingface\.co/papers/|hf\.co/papers/)({_NEW}|{_OLD})")
-DOI_RE = re.compile(r"^10\.\d{4,9}/\S+$")
+# A DOI is a path at fixed hosts (OpenAlex, Crossref): no query, fragment or `..` segment can ride along.
+DOI_RE = re.compile(r"^10\.\d{4,9}/[^\s?#\\]+$")
 
 
 def arxiv_id(text: str) -> str | None:
@@ -36,12 +37,15 @@ def doi(text: str) -> str | None:
     for pre in ("https://doi.org/", "http://doi.org/", "https://dx.doi.org/", "doi:"):
         if t.lower().startswith(pre):
             t = t[len(pre):]
-    return t if DOI_RE.match(t) else None
+    if (not DOI_RE.match(t) or any(seg in (".", "..") for seg in t.split("/"))
+            or re.search(r"%(?:2e|2f|3f|23|5c|25)", t, re.IGNORECASE)):
+        return None
+    return t
 
 
 def resolve(ident: str, client: httpx.Client) -> Paper | None:
-    """Fetch one paper's metadata. arXiv ids go to arXiv (Semantic Scholar as a
-    fallback); DOIs go to Semantic Scholar, then OpenAlex."""
+    """Fetch one paper's metadata. arXiv ids go to arXiv, then OpenAlex (via the
+    arXiv DOI); DOIs go to OpenAlex, then Crossref."""
     aid = arxiv_id(ident)
     if aid:
         try:
@@ -52,21 +56,15 @@ def resolve(ident: str, client: httpx.Client) -> Paper | None:
                 return papers[0]
         except (net.SourceError, ValueError):
             pass
-        data = net.get_json(client, f"https://api.semanticscholar.org/graph/v1/paper/arXiv:{base_id(aid)}",
-                            source="Semantic Scholar", allow_404=True,
-                            params={"fields": semantic_scholar.FIELDS})
-        return semantic_scholar._paper(data) if data else None
+        return openalex.by_arxiv(base_id(aid), client)
 
     d = doi(ident)
     if d:
         try:
-            data = net.get_json(client, f"https://api.semanticscholar.org/graph/v1/paper/DOI:{d}",
-                                source="Semantic Scholar", allow_404=True,
-                                params={"fields": semantic_scholar.FIELDS})
+            data = net.get_json(client, f"https://api.openalex.org/works/doi:{d}", source="OpenAlex", allow_404=True)
             if data:
-                return semantic_scholar._paper(data)
+                return openalex._paper(data)
         except net.SourceError:
             pass
-        data = net.get_json(client, f"https://api.openalex.org/works/doi:{d}", source="OpenAlex", allow_404=True)
-        return openalex._paper(data) if data else None
+        return crossref.by_doi(d, client)
     return None

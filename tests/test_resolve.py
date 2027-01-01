@@ -41,22 +41,38 @@ def test_get_arxiv_with_abstract_and_bibtex(mock_http):
     assert res.stdout.startswith("@misc{vaswani2017attention")
 
 
-def test_get_arxiv_falls_back_to_semantic_scholar(mock_http):
+def test_get_arxiv_falls_back_to_openalex_via_the_arxiv_doi(mock_http):
     def handler(req):
         if req.url.host == "export.arxiv.org":
             return httpx.Response(503)
-        return httpx.Response(200, json={"title": "Attention Is All You Need", "year": 2017,
-                                         "externalIds": {"ArXiv": "1706.03762"}, "abstract": "A."})
+        assert "semanticscholar" not in req.url.host  # opt-in only
+        return httpx.Response(200, json={"display_name": "Attention Is All You Need", "publication_year": 2017,
+                                         "abstract_inverted_index": {"A.": [0]}})
     seen = mock_http(handler)
     res = runner.invoke(cli.app, ["get", "1706.03762", "--json"])
-    assert res.exit_code == 0 and json.loads(res.stdout)["abstract"] == "A."
-    assert seen[-1].url.path.endswith("/paper/arXiv:1706.03762")
+    out = json.loads(res.stdout)
+    assert res.exit_code == 0 and out["abstract"] == "A." and out["arxiv_id"] == "1706.03762"
+    assert seen[-1].url.host == "api.openalex.org"
+    assert seen[-1].url.path.endswith("/works/doi:10.48550/arXiv.1706.03762")
+
+
+def test_get_doi_falls_back_to_crossref(mock_http):
+    def handler(req):
+        if "openalex" in req.url.host:
+            return httpx.Response(404)
+        assert req.url.host == "api.crossref.org"
+        return httpx.Response(200, json={"message": {"title": ["BERT"], "DOI": "10.18653/v1/N19-1423",
+                                                     "author": [{"given": "Jacob", "family": "Devlin"}],
+                                                     "issued": {"date-parts": [[2019, 6]]},
+                                                     "container-title": ["NAACL"], "is-referenced-by-count": 9}})
+    mock_http(handler)
+    out = json.loads(runner.invoke(cli.app, ["get", "10.18653/v1/N19-1423", "--json"]).stdout)
+    assert out["title"] == "BERT" and out["authors"] == ["Jacob Devlin"] and out["year"] == 2019
+    assert out["source"] == "Crossref" and out["abstract"] is None
 
 
 def test_get_doi_falls_back_to_openalex(mock_http):
     def handler(req):
-        if "semanticscholar" in req.url.host:
-            return httpx.Response(404)
         return httpx.Response(200, json={"display_name": "BERT", "publication_year": 2019,
                                          "abstract_inverted_index": {"Pre-training": [0], "BERT": [1]}})
     mock_http(handler)

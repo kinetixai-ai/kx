@@ -12,17 +12,37 @@ import pytest
 from kinetixai import net
 from kinetixai.rag import ollama
 
+REAL_OLLAMA_MODELS = ollama.models  # conftest fakes it; real-server tests restore it
+REAL_NET_CLIENT = net.client  # likewise
+
+# Proxy settings from the machine running the tests must not leak in: httpx
+# and urllib read both spellings, and lower case wins over upper case.
+PROXY_VARS = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
+              "http_proxy", "https_proxy", "all_proxy", "no_proxy")
+
+
+def clean_env(**overrides) -> dict:
+    """os.environ without proxy variables, plus overrides: for subprocesses."""
+    import os
+    env = {k: v for k, v in os.environ.items() if k not in PROXY_VARS}
+    env.update(overrides)
+    return env
+
 
 @pytest.fixture(autouse=True)
 def isolated(tmp_path, monkeypatch):
     monkeypatch.setenv("KX_CONFIG_DIR", str(tmp_path / "config"))
     monkeypatch.setenv("KX_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("KX_NO_KEYRING", "1")
-    for var in ("KX_TOKEN", "KINETIXAI_ENDPOINT", "OLLAMA_HOST", "GITHUB_TOKEN", "GH_TOKEN",
-                "HF_TOKEN", "HUGGING_FACE_HUB_TOKEN"):
+    for var in ("KX_TOKEN", "KX_TOKEN_ENDPOINT", "KINETIXAI_ENDPOINT", "OLLAMA_HOST", "GITHUB_TOKEN", "GH_TOKEN",
+                "HF_TOKEN", "HUGGING_FACE_HUB_TOKEN", *PROXY_VARS):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setattr(net, "_sleep", lambda s: None)
-    monkeypatch.setattr(ollama, "models", lambda url, client=None: None)
+    from kinetixai import config
+    monkeypatch.setattr(config, "_warned", set())  # one-per-process warnings: per test here
+    monkeypatch.setattr(config, "_refusal", [])
+    monkeypatch.setattr(config, "_endpoint_refusal", [])
+    monkeypatch.setattr(ollama, "models", lambda url, client=None, why=None: None)
 
     def no_network(*a, **k):
         def refuse(request):
@@ -38,16 +58,22 @@ def mock_http(monkeypatch):
     records the requests in the returned list."""
     def install(handler):
         seen: list[httpx.Request] = []
+        seen_direct: list[bool] = []
 
         def wrapped(request):
             seen.append(request)
             return handler(request)
 
-        def factory(headers=None, timeout=None):
+        def factory(headers=None, timeout=None, direct=False, max_bytes=net.MAX_BYTES, deadline=None):
+            seen_direct.append(direct)
             h = {"User-Agent": net.UA}
             h.update(headers or {})
-            return httpx.Client(transport=httpx.MockTransport(wrapped), headers=h)
+            # same redirect policy as net.client(): a real client follows redirects unless direct
+            # the same caps as net.client(), so tests exercise them
+            return net.cap(httpx.Client(transport=httpx.MockTransport(wrapped), headers=h,
+                                        follow_redirects=not direct), max_bytes, deadline)
         monkeypatch.setattr(net, "client", factory)
+        install.direct = seen_direct  # direct= flag of each client kx asked for
         return seen
     return install
 

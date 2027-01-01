@@ -1,0 +1,7 @@
+# Exact versions of the tools the release and binary builds use, so a new upstream release
+# never changes what is built without a reviewed change here. Update deliberately.
+build==1.6.1
+twine==7.0.0
+pyinstaller==6.22.3
+# The build backend used inside python -m build's isolated environment (via PIP_CONSTRAINT).
+setuptools==84.2.1

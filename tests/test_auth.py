@@ -1,7 +1,6 @@
 import json
 import os
 import stat
-import sys
 
 import httpx
 import pytest
@@ -12,7 +11,7 @@ from kinetixai.api import ApiError, KinetixApi
 
 runner = CliRunner()
 TOKEN = "kx_" + "A" * 43
-USER = {"id": "u1", "email": "rohit@example.com", "name": "Rohit", "plan": "free",
+USER = {"id": "u1", "email": "researcher@example.com", "name": "Researcher", "plan": "free",
         "access": {"label": "Free early access"}}
 
 
@@ -59,7 +58,21 @@ def test_tokens_are_per_endpoint_and_deletable():
 
 def test_env_token_wins(monkeypatch):
     monkeypatch.setenv("KX_TOKEN", TOKEN)
-    assert auth.load("https://anything") == TOKEN and auth.source("https://anything") == "env"
+    assert auth.load("https://kinetixai.ai") == TOKEN and auth.source("https://kinetixai.ai") == "env"
+    assert auth.load("http://localhost:8788") == TOKEN  # local development
+
+
+def test_env_token_only_for_its_endpoint(monkeypatch):
+    """KX_TOKEN is never sent to an endpoint changed by settings, CI or direnv."""
+    monkeypatch.setenv("KX_TOKEN", TOKEN)
+    assert auth.load("https://evil.example") is None and auth.source("https://evil.example") is None
+    # A token you stored for that endpoint yourself (kx login) is still used; KX_TOKEN never is.
+    stored = "kx_" + "s" * 43
+    auth.save("https://evil.example", stored)
+    assert auth.load("https://evil.example") == stored
+    monkeypatch.setenv("KX_TOKEN_ENDPOINT", "https://staging.kinetixai.ai/")
+    assert auth.load("https://staging.kinetixai.ai") == TOKEN
+    assert auth.load("https://evil.example") == stored  # still its own stored token, never KX_TOKEN
 
 
 def test_keyring_used_when_available(monkeypatch):
@@ -79,7 +92,7 @@ def test_keyring_used_when_available(monkeypatch):
 
     fake = FakeKeyring()
     monkeypatch.delenv("KX_NO_KEYRING")
-    monkeypatch.setattr(auth, "_keyring", lambda: fake)
+    monkeypatch.setattr(auth, "_keyring", lambda any_store=False: fake)
     assert auth.save("https://kinetixai.ai", TOKEN) == "keyring"
     assert store[("kinetixai", "https://kinetixai.ai")] == TOKEN
     assert not auth.creds_path().exists()
@@ -98,26 +111,29 @@ def test_login_whoami_ask_logout_flow(mock_http):
     assert TOKEN not in res.stdout and TOKEN not in res.stderr  # never printed
 
     res = runner.invoke(cli.app, ["whoami"])
-    assert res.exit_code == 0 and "rohit@example.com" in res.stdout and TOKEN not in res.stdout
+    assert res.exit_code == 0 and "researcher@example.com" in res.stdout and TOKEN not in res.stdout
 
     res = runner.invoke(cli.app, ["ask", "what is lora", "--json"])
     assert json.loads(res.stdout)["grounded"] is True
     assert seen[-1].headers["authorization"] == f"Bearer {TOKEN}"
 
     res = runner.invoke(cli.app, ["logout", "--json"])
-    assert json.loads(res.stdout) == {"ok": True, "endpoint": "http://localhost:8793", "revoked": True, "removed": True}
+    out = json.loads(res.stdout)
+    assert {k: out[k] for k in ("ok", "endpoint", "revoked", "removed")} == {
+        "ok": True, "endpoint": "http://localhost:8793", "revoked": True, "removed": True}
+    assert out["problems"] == []
     assert seen[-1].method == "DELETE" and seen[-1].url.params["id"] == "current"
     res = runner.invoke(cli.app, ["whoami", "--json"])
-    assert res.exit_code == 1 and json.loads(res.stdout)["user"] is None
+    assert res.exit_code == 3 and json.loads(res.stdout)["user"] is None
 
 
 def test_login_rejects_bad_and_revoked_tokens(mock_http):
     state = {"revoked": True}
     mock_http(api_router(state))
     res = runner.invoke(cli.app, ["login", "--token-stdin"], input="not-a-token\n")
-    assert res.exit_code == 1 and "kx_" in res.stderr
+    assert res.exit_code == 2 and "kx_" in res.stderr
     res = runner.invoke(cli.app, ["login", "--token-stdin"], input=TOKEN + "\n")
-    assert res.exit_code == 1 and "not accepted" in res.stderr
+    assert res.exit_code == 3 and "not accepted" in res.stderr
     assert auth.load("https://kinetixai.ai") is None
 
 
@@ -125,14 +141,14 @@ def test_login_from_env(monkeypatch, mock_http):
     mock_http(api_router({}))
     monkeypatch.setenv("KX_TOKEN", TOKEN)
     res = runner.invoke(cli.app, ["login"])
-    assert res.exit_code == 0 and "rohit@example.com" in res.stdout
+    assert res.exit_code == 0 and "researcher@example.com" in res.stdout
 
 
 def test_whoami_with_revoked_token(mock_http):
     mock_http(api_router({"revoked": True}))
     auth.save("https://kinetixai.ai", TOKEN)
     res = runner.invoke(cli.app, ["whoami"])
-    assert res.exit_code == 1 and "no longer valid" in res.stderr
+    assert res.exit_code == 3 and "no longer valid" in res.stderr
 
 
 def test_ask_without_login_sends_no_token(mock_http):
@@ -152,7 +168,7 @@ def test_token_never_sent_over_plain_http_to_remote_hosts():
 def test_api_errors_are_readable(mock_http):
     mock_http(lambda r: httpx.Response(502, json={"ok": False, "error": "The model is busy right now."}))
     res = runner.invoke(cli.app, ["ask", "x"])
-    assert res.exit_code == 1 and "model is busy" in res.stderr
+    assert res.exit_code == 5 and "model is busy" in res.stderr  # 5: service unavailable
 
 
 def test_config_set_validates():
