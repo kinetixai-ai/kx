@@ -74,7 +74,8 @@ kx read 1706.03762 --ask "what learning rate schedule did they use?"
 kx finds the best passages by keyword search over the whole paper (and your
 notes on it) and shows each with its page. If Ollama is running on this
 machine, kx also writes a short answer from those passages only, with every
-claim cited to a passage; citations that do not match a passage are removed.
+claim cited to a passage; an answer that cites a passage it was not given,
+or none at all, comes with a warning to check it against the passages.
 Use `--no-llm` to get the passages alone, `--model NAME` to pick an Ollama
 model, and `-k 8` for more passages.
 
@@ -122,7 +123,8 @@ limitations or ablation section. The first `--full` run reads each PDF, so it
 takes longer.
 
 Comparisons are saved, so the same set opens instantly next time and works
-with `--offline`. `--refresh` asks the service again.
+with `--offline`. A saved comparison does not expire by itself: `--refresh`
+asks the service again.
 
 Only arXiv ids and links are sent to the service. Your notes and PDFs are not.
 

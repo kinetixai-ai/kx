@@ -30,6 +30,8 @@ MAX_PDF_BYTES = 60 * 1024 * 1024
 MAX_PAGES = 800
 MAX_PAGE_CHARS = 400_000
 MAX_TOTAL_CHARS = 20_000_000
+WORKER_FLAG = "--kx-pdf-worker"
+MAX_CACHE_BYTES = 64 * 1024 * 1024  # the size _load_cached reads back
 AGENT_NEW_PAPERS = 25  # new arXiv downloads one MCP server process may make for an agent
 MAX_WORKER_MEMORY = 3 * 1024 * 1024 * 1024  # address space for the PDF reader process (Linux)
 EXTRACT_SECONDS = 180.0
@@ -120,7 +122,10 @@ def _load_cached(key: str) -> Doc | None:
 
 
 def _save(doc: Doc) -> None:
-    config.write_text_atomic(_cache_path(doc.key), json.dumps(asdict(doc)), private=True)
+    text = json.dumps(asdict(doc), ensure_ascii=False)
+    if len(text.encode("utf-8")) > MAX_CACHE_BYTES:
+        return  # too large to read back: used for this call, read again next time
+    config.write_text_atomic(_cache_path(doc.key), text, private=True)
 
 
 # ── Opening a paper ───────────────────────────────────────────────────────
@@ -177,12 +182,13 @@ def _open(key, aid, path, *, refresh, offline, client, agent) -> Doc:
     elif not refresh and (cached := _load_cached(key)) is not None and _matches_saved_pdf(cached):
         return cached
     if path is None:
-        if agent and not _pdf_path(aid).is_file():
-            if len(_agent_new) >= AGENT_NEW_PAPERS:
-                raise ReaderError(f"this session already downloaded {AGENT_NEW_PAPERS} new papers for the agent; "
-                                  "read more with kx read, or restart the MCP server.")
-            _agent_new.append(aid)
+        new = agent and not _pdf_path(aid).is_file()
+        if new and len(_agent_new) >= AGENT_NEW_PAPERS:
+            raise ReaderError(f"this session already downloaded {AGENT_NEW_PAPERS} new papers for the agent; "
+                              "read more with kx read, or restart the MCP server.")
         data = _get_arxiv_pdf(aid, offline=offline, refresh=refresh, client=client)
+        if new:
+            _agent_new.append(aid)  # counted once the download worked
         title = None
     doc = _parse(key, data, source="arxiv" if aid else "file", aid=aid, title=title)
     doc.by_agent = agent
@@ -325,13 +331,17 @@ def _extract(data: bytes) -> dict:
     except ImportError:
         raise MissingExtra('reading papers needs pypdf: pipx inject kinetixai pypdf  (or pip install "kinetixai[rag]")')
     import sys
-    if getattr(sys, "frozen", False) or os.environ.get("KX_PDF_IN_PROCESS") == "1":
+    if os.environ.get("KX_PDF_IN_PROCESS") == "1":  # tests only: no separate process
         return extract_pages(data)
     import subprocess
-    root = str(Path(__file__).resolve().parent.parent)
-    code = f"import sys; sys.path[0] = {root!r}; from kinetixai.reader import _worker_main; _worker_main()"
+    if getattr(sys, "frozen", False):
+        cmd = [sys.executable, WORKER_FLAG]  # the standalone binary runs itself as the reader
+    else:
+        root = str(Path(__file__).resolve().parent.parent)
+        code = f"import sys; sys.path[0] = {root!r}; from kinetixai.reader import _worker_main; _worker_main()"
+        cmd = [sys.executable, "-E", "-c", code]
     try:
-        r = subprocess.run([sys.executable, "-E", "-c", code], input=data, capture_output=True,
+        r = subprocess.run(cmd, input=data, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                            timeout=EXTRACT_SECONDS + 5)
     except subprocess.TimeoutExpired:
         raise ReaderError(f"reading the PDF took longer than {int(EXTRACT_SECONDS)} s; kx stopped it.")
@@ -366,7 +376,7 @@ def _worker_main() -> None:  # pragma: no cover - runs in the child process
         out = {"error": str(exc)}
     except MemoryError:
         out = {"error": "the PDF needs too much memory to read safely."}
-    sys.stdout.write(json.dumps(out))
+    sys.stdout.write(json.dumps(out, ensure_ascii=False))
 
 
 def extract_pages(data: bytes) -> dict:

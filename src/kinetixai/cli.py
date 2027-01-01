@@ -337,6 +337,8 @@ def read(
     modes = [bool(outline_), page is not None, section_ is not None, find_ is not None, figures, refs, ask_ is not None]
     if sum(modes) > 1:
         raise ValueError("use one of --outline, --page, --section, --find, --figures, --refs or --ask at a time.")
+    if refresh and _offline(offline):
+        raise ValueError("--refresh needs the network; it cannot be used offline (--offline or KX_OFFLINE).")
     doc = reader.open_doc(paper, refresh=refresh, offline=_offline(offline))
     mine = notes_mod.for_paper(doc.key)
     if outline_:
@@ -376,6 +378,8 @@ def compare(
     """Compare papers: which datasets and metrics each names, the results that can be set side by side,
     and (with --full) what each paper's full text holds, with pages. From arXiv abstracts by fixed
     rules (kinetixai.ai's compare service, no account needed); --full is read on this machine."""
+    if refresh and _offline(offline):
+        raise ValueError("--refresh needs the network; it cannot be used offline (--offline or KX_OFFLINE).")
     data = compare_mod.compare(papers, full=full, offline=_offline(offline), refresh=refresh)
     if json_out:
         return output.emit_json(data)
@@ -481,7 +485,7 @@ def notes_export(
                 titles[n["paper"]] = cached.title
     text = notes_mod.to_markdown(items, titles) if fmt == "md" else json.dumps({"notes": items}, ensure_ascii=False, indent=1)
     if out:
-        config.write_text_atomic(Path(out).expanduser(), text)
+        config.write_text_atomic(Path(out).expanduser(), text, private=True)  # notes stay owner-only
         output.console.print(f"[green]wrote[/green] {len(items)} notes to {output.escape(output.tidy_path(out))}")
     else:
         print(output.clean(text))  # titles can come from a PDF's metadata: no terminal codes
@@ -1566,6 +1570,10 @@ def _download(paper: Paper, out: Path, client: httpx.Client) -> Path:
 def main() -> None:
     """Console entry point. Keeps output from crashing on non-UTF-8 consoles,
     and shows a once-a-day upgrade notice on stderr after a successful run."""
+    if sys.argv[1:] == [reader.WORKER_FLAG]:
+        # The standalone binary's PDF reader process (see reader._extract): PDF on stdin, JSON on stdout.
+        reader._worker_main()
+        return
     for stream in (sys.stdout, sys.stderr):
         try:
             stream.reconfigure(errors="replace")

@@ -1,7 +1,10 @@
 # Command reference
 
 Every command, grouped by what it is for. Each takes `--help` and `--json`
-(machine-readable output on stdout; messages stay on stderr).
+(machine-readable output on stdout; messages stay on stderr), except
+`kx notes export`, which takes `--format json`. Short options are per command:
+on `kx read`, `-f` is `--find` and `-k` the number of passages; on
+`kx notes export`, `-f` is `--format`; on `kx notes add`, `-k` is `--kind`.
 
 ## Papers, code and people (public sources)
 
@@ -128,7 +131,7 @@ See the [MCP guide](mcp.md).
 | `KX_TOKEN` | A token for CI and scripts. Used only for `https://kinetixai.ai`, a loopback endpoint, or the endpoint in `KX_TOKEN_ENDPOINT`. Never written anywhere. |
 | `KX_TOKEN_ENDPOINT` | The one other endpoint `KX_TOKEN` may be sent to. |
 | `KX_CONFIG_DIR`, `KX_DATA_DIR` | Where settings and tokens, and the library, index and saved feeds, live. |
-| `KX_OFFLINE=1` | No network at all: saved copies only, and no new-version check. |
+| `KX_OFFLINE=1` | No network at all: saved copies only, and no new-version check. Also applies to the `read_paper`, `ask_paper` and `compare_papers` MCP tools. |
 | `KX_NO_KEYRING=1` | Keep the token in the owner-only file, not the OS keyring. |
 | `KX_NO_UPDATE_CHECK=1` | No daily new-version notice (it is also off in CI and when not in a terminal). |
 | `KX_NON_INTERACTIVE=1` | Never prompt. |

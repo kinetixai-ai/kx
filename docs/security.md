@@ -65,8 +65,9 @@ the private channel in [SECURITY.md](../SECURITY.md).
 7. **Hostile PDFs.** A paper's PDF is built to hang or exhaust kx.
    - At most 60 MiB and 800 pages, caps on text per page and in total, and 3 minutes
      of extraction, in a separate process that is killed at the limit (with a memory
-     limit on Linux). A standalone kx binary reads in-process, with the same caps
-     checked after each page.
+     limit on Linux). The standalone kx binary starts itself as that separate process.
+     (`KX_PDF_IN_PROCESS=1` turns the separate process off; it exists for kx's own
+     tests, not for normal use.)
    - pypdf 7.2 or newer: older releases have published memory-exhaustion and other
      advisories (for example CVE-2025-55197, fixed in 6.0.0).
    - An agent may download 25 new papers per server run; papers only an agent read are

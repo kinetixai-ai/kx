@@ -100,9 +100,11 @@ def compare(refs: list[str], *, endpoint: str | None = None, full: bool = False,
             data = r.json()
         except ValueError:
             raise CompareError("the compare service did not answer with JSON.")
+        if not isinstance(data, dict):
+            raise CompareError("the compare service sent an answer kx does not understand.")
         if not data.get("ok", True) is True or "papers" not in data:
             raise CompareError(str(data.get("error") or "the compare service refused the request.")[:300])
-        config.write_text_atomic(path, json.dumps(data), private=True)
+        config.write_text_atomic(path, json.dumps(data, ensure_ascii=False), private=True)
         data["cached"] = False
     else:
         data["cached"] = True

@@ -247,7 +247,8 @@ def _reader_doc(key) :
     if not isinstance(key, str) or not key.startswith("arxiv:"):
         return None
     doc = reader._load_cached(key)
-    if doc is None or doc.key != key or doc.by_agent or not reader._matches_saved_pdf(doc):
+    if (doc is None or doc.key != key or key != f"arxiv:{doc.arxiv_id}" or doc.by_agent
+            or not reader._matches_saved_pdf(doc)):
         return None
     return doc
 
@@ -281,8 +282,6 @@ def _reader_docs(warnings: list[str]) -> dict:
             skipped += 1
             continue
         out[doc.key] = (doc.title or doc.key, [(i + 1, t) for i, t in enumerate(doc.pages) if t.strip()])
-    if out:
-        warnings.append(f"added {len(out)} paper(s) you read with kx read")
     if skipped:
         warnings.append(f"left out {skipped} saved reading(s) read only by an agent or no longer matching their PDF")
     return out

@@ -98,7 +98,7 @@ cd "$KXT"
 | `kx read 1706.03762` again | the same, instantly |
 | `kx read 1706.03762 --section 3.2.1` | "Scaled Dot-Product Attention", page 4 |
 | `kx read 1706.03762 --find "label smoothing"` | one hit on page 8 |
-| `kx read 1706.03762 --refs --json` | a JSON list; some entries with `arxiv_id` |
+| `kx read 1706.03762 --refs --json` | a JSON object whose `references` list has some entries with `arxiv_id` |
 | `kx read 1706.03762 --ask "what learning rate schedule" --no-llm` | passages from page 7, including `warmup_steps = 4000` |
 | `kx read ~/Downloads/any-paper.pdf --outline` | the outline of your own PDF |
 | `kx read /etc/hosts` | an error: not an arXiv id or a PDF path; no traceback |

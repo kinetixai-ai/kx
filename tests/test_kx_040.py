@@ -550,3 +550,137 @@ def test_hostile_pdf_worker_is_bounded(monkeypatch):
     monkeypatch.setattr(subprocess, "run", slow)
     with pytest.raises(reader.ReaderError, match="longer than"):
         reader._extract(b"%PDF-1.4")
+
+
+def test_usage_and_not_found_exit_codes():
+    assert runner.invoke(app, ["notes", "show", "nzzzz"]).exit_code == 6
+    assert runner.invoke(app, ["read", "1706.03762", "--refresh", "--offline"]).exit_code == 2
+    assert runner.invoke(app, ["compare", "1810.04805", "1907.11692", "--refresh", "--offline"]).exit_code == 2
+
+
+# ── Review fixes (kx 0.4.0 round 2) ───────────────────────────────────────
+
+def test_real_worker_process_reads_a_pdf(tmp_path, monkeypatch):
+    monkeypatch.delenv("KX_PDF_IN_PROCESS", raising=False)
+    data = make_paper(tmp_path / "w.pdf", PAGES)
+    out = reader._extract(data)
+    assert len(out["pages"]) == 3 and "BM25" in out["pages"][0]
+
+
+def test_real_worker_refuses_garbage_without_hanging(monkeypatch):
+    monkeypatch.delenv("KX_PDF_IN_PROCESS", raising=False)
+    with pytest.raises(reader.ReaderError):
+        reader._extract(b"%PDF-1.4\n" + b"\x00" * 5000)
+
+
+def test_frozen_binary_runs_itself_as_the_worker(monkeypatch):
+    import subprocess
+    import sys
+    seen = {}
+    monkeypatch.delenv("KX_PDF_IN_PROCESS", raising=False)
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(subprocess, "run", lambda cmd, **kw: seen.setdefault("cmd", cmd) and
+                        subprocess.CompletedProcess(cmd, 0, b'{"pages": ["x"]}', b""))
+    assert reader._extract(b"%PDF-1.4")["pages"] == ["x"]
+    assert seen["cmd"][1:] == [reader.WORKER_FLAG]
+
+
+def test_total_text_cap(tmp_path, monkeypatch):
+    monkeypatch.setattr(reader, "MAX_TOTAL_CHARS", 50)
+    data = make_paper(tmp_path / "t.pdf", PAGES)
+    with pytest.raises(reader.ReaderError, match="million characters"):
+        reader.extract_pages(data)
+
+
+def test_arxiv_downloads_stay_on_https_arxiv_hosts():
+    from kinetixai import net
+    c = reader._arxiv_client()
+    hook = c.event_hooks["request"][0]
+    hook(httpx.Request("GET", "https://export.arxiv.org/pdf/1706.03762"))
+    for bad in ("http://arxiv.org/pdf/1", "https://evil.example/pdf", "https://arxiv.org.evil.example/x"):
+        with pytest.raises(net.SourceError):
+            hook(httpx.Request("GET", bad))
+    c.close()
+
+
+def test_saved_text_with_a_different_pdf_hash_is_not_trusted(arxiv_paper):
+    reader.open_doc("1706.03762")
+    doc = reader._load_cached("arxiv:1706.03762")
+    doc.pdf_sha256 = "0" * 64
+    reader._save(doc)
+    assert not reader._matches_saved_pdf(reader._load_cached("arxiv:1706.03762"))
+
+
+def test_notes_export_strips_escape_codes_from_titles(monkeypatch):
+    from kinetixai import library
+    monkeypatch.setattr(library, "load", lambda: [{"key": "arxiv:1706.03762", "title": "Evil \x1b]52;c;AAAA\x07 \x1b[2J"}])
+    notes.add("1706.03762", "hello")
+    r = runner.invoke(app, ["notes", "export"])
+    assert r.exit_code == 0 and "\x1b" not in r.output and "\x07" not in r.output
+
+
+def test_notes_export_file_is_private(tmp_path):
+    notes.add("1706.03762", "hello")
+    out = tmp_path / "n.md"
+    assert runner.invoke(app, ["notes", "export", "-o", str(out)]).exit_code == 0
+    if os.name == "posix":
+        assert stat.S_IMODE(out.stat().st_mode) == 0o600
+
+
+def test_reader_answer_with_a_bad_citation_is_flagged(arxiv_paper, monkeypatch):
+    from kinetixai.rag import ollama
+    monkeypatch.setattr(ollama, "chat", lambda *a, **k: "it is ranked [9]")
+    doc = reader.open_doc("1706.03762")
+    res = reader.ask(doc, "ranked", k=2, llm=True)
+    assert "9" in res["note"] and res["citations_checked"]["unknown"] == [9]
+    monkeypatch.setattr(ollama, "chat", lambda *a, **k: "it is ranked")
+    res = reader.ask(doc, "ranked", k=2, llm=True)
+    assert "cites no passage" in res["note"]
+
+
+def test_mcp_reader_tools_honour_kx_offline(monkeypatch):
+    pytest.importorskip("mcp")
+    monkeypatch.setenv("KX_OFFLINE", "1")
+    monkeypatch.setattr(httpx.Client, "send", lambda *a, **k: (_ for _ in ()).throw(AssertionError("network used")))
+    server = mcp_server.build_server()
+    for tool, args in (("read_paper", {"paper": "1706.03762"}), ("ask_paper", {"paper": "1706.03762", "question": "x y"}),
+                       ("compare_papers", {"papers": ["1810.04805", "1907.11692"]})):
+        err, out = _call(server, tool, args)
+        assert err and "online" in out["error"], (tool, out)
+
+
+def test_mcp_summary_does_not_say_when_the_user_read_it(arxiv_paper):
+    pytest.importorskip("mcp")
+    err, out = _call(mcp_server.build_server(), "read_paper", {"paper": "1706.03762"})
+    assert not err and "read_at" not in out
+
+
+def test_compare_reply_is_capped_and_must_be_an_object(monkeypatch):
+    from kinetixai import feeds
+    seen = {}
+    real = feeds._feed_client
+    monkeypatch.setattr(feeds, "_feed_client", lambda ep, max_bytes=None: seen.setdefault("mb", max_bytes) and real(ep, max_bytes))
+    monkeypatch.setattr(httpx.Client, "send", lambda *a, **k: httpx.Response(200, json=[1, 2], request=a[1]))
+    with pytest.raises(compare.CompareError, match="understand"):
+        compare.compare(["1810.04805", "1907.11692"], endpoint="https://kinetixai.ai")
+    assert seen["mb"] == compare.MAX_REPLY == 8 * 1024 * 1024
+
+
+def test_switching_notes_to_notes_write_is_not_a_dropped_flag(tmp_path):
+    f = tmp_path / "c.json"
+    mcp_server.write_config("cursor", f, notes=True)
+    assert mcp_server.write_config("cursor", f, notes_write=True)["dropped_flags"] == []
+
+
+def test_read_without_a_pdf_on_arxiv_exits_6(monkeypatch):
+    monkeypatch.setattr(reader, "_get_arxiv_pdf", lambda *a, **k: (_ for _ in ()).throw(
+        reader.ReaderError("arXiv has no PDF", not_found=True)))
+    assert runner.invoke(app, ["read", "9999.99999"]).exit_code == 6
+
+
+def test_failed_agent_download_does_not_use_the_quota(monkeypatch):
+    monkeypatch.setattr(reader, "_agent_new", [])
+    monkeypatch.setattr(reader, "_get_arxiv_pdf", lambda *a, **k: (_ for _ in ()).throw(reader.ReaderError("down")))
+    with pytest.raises(reader.ReaderError):
+        reader.open_doc("2001.00009", allow_files=False, agent=True)
+    assert reader._agent_new == []

@@ -477,6 +477,11 @@ def _paper_id(paper: str) -> str:
     return base_id(aid)
 
 
+def feeds_offline() -> bool:
+    from .feeds import env_offline
+    return env_offline()
+
+
 def _register_reading(server) -> None:
     from . import compare as compare_mod, notes as notes_mod, reader
 
@@ -490,7 +495,7 @@ def _register_reading(server) -> None:
                 or len(papers) > 10:
             raise ToolInputError("papers must be a list of 2 to 10 arXiv ids.")
         try:
-            return compare_mod.compare(papers)
+            return compare_mod.compare(papers, offline=feeds_offline())
         except compare_mod.CompareError as exc:
             raise ToolInputError(str(exc))
 
@@ -505,13 +510,14 @@ def _register_reading(server) -> None:
         offset=next_offset for the rest. Cite pages when you use it."""
         part = (part or "summary").strip().lower()
         try:
-            doc = reader.open_doc(_paper_id(paper), allow_files=False, agent=True)
+            doc = reader.open_doc(_paper_id(paper), allow_files=False, agent=True, offline=feeds_offline())
         except reader.ReaderError as exc:
             raise ToolInputError(str(exc))
         base = {"paper": doc.key, "title": doc.title, "arxiv_url": doc.summary()["arxiv_url"], "pages": doc.page_count}
         try:
             if part == "summary":
-                return {**base, **doc.summary(), **_capped_list("outline", doc.outline[:80], 0)}
+                summ = {k: v for k, v in doc.summary().items() if k != "read_at"}  # not when the user read it
+                return {**base, **summ, **_capped_list("outline", doc.outline[:80], 0)}
             if part == "outline":
                 return {**base, **_capped_list("outline", doc.outline, offset)}
             if part == "page":
@@ -544,7 +550,7 @@ def _register_reading(server) -> None:
         if len(q) > MAX_QUESTION_CHARS:
             raise ToolInputError(f"question is longer than {MAX_QUESTION_CHARS} characters.")
         try:
-            doc = reader.open_doc(_paper_id(paper), allow_files=False, agent=True)
+            doc = reader.open_doc(_paper_id(paper), allow_files=False, agent=True, offline=feeds_offline())
             return reader.ask(doc, q, k=_clip(k, 1, 12), llm=False)
         except reader.ReaderError as exc:
             raise ToolInputError(str(exc))
@@ -854,7 +860,9 @@ def write_config(client: str, file: Path | str | None = None, cmd: str | None = 
     merged = {**current, **entry} if isinstance(current, dict) else entry  # keep the user's env, disabled, ...
     flags = (PRIVATE_RAG_FLAG, LIBRARY_SEARCH_FLAG, NOTES_FLAG, NOTES_WRITE_FLAG)
     old_args = current.get("args") if isinstance(current, dict) and isinstance(current.get("args"), list) else []
-    dropped = [f for f in flags if f in old_args and f not in (entry.get("args") or [])]
+    new_args = entry.get("args") or []
+    dropped = [f for f in flags if f in old_args and f not in new_args
+               and not (f == NOTES_FLAG and NOTES_WRITE_FLAG in new_args)]  # --notes-write includes --notes
     changed = current != merged
     backup = None
     if changed:

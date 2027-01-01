@@ -148,7 +148,7 @@ def get(note_id: str, items: list[dict] | None = None) -> dict:
     items = load() if items is None else items
     n = next((x for x in items if x["id"] == (note_id or "").strip()), None)
     if n is None:
-        raise NotesError(f"no note {note_id!r}. See the ids with `kx notes list`.")
+        raise NotesError(f"no note {note_id!r}. See the ids with `kx notes list`.", not_found=True)
     return n
 
 
