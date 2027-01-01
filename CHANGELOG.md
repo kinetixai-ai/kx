@@ -40,8 +40,9 @@
     library entry, `kx rag index` reads only its attached `.pdf` (folders you
     index with `--path` still include Markdown and text).
     **Behaviour change:** restoring an export into a new or empty library adds the
-    papers without PDFs kept elsewhere; attach them again with
-    `kx library add <ref> --pdf FILE`, or keep the PDFs next to the export file.
+    papers without PDFs kept elsewhere; download open PDFs again with
+    `kx library add <ref> --pdf`, add local PDFs with `kx library add FILE.pdf`,
+    or keep the PDFs next to the export file.
   - MCP: every tool result is marked `content_trust: "untrusted"` with a note,
     and the server instructions tell agents never to follow instructions found
     in results. GitHub repo descriptions are cut to 500 characters.
@@ -67,6 +68,15 @@
   - Release automation: every GitHub Action is pinned to a commit, checkout keeps
     no credentials, and pip, the build tools and the build backend have exact
     versions (`packaging/release-tools.txt`, used as a constraint for the build).
+- Hostile-endpoint fixes (found by running the real CLI and MCP server against
+  local hostile sites): feed requests and their redirects stay on the
+  endpoint's own scheme, host and port, with a 60 s total deadline; control
+  characters are dropped from everything kx prints; paths for people to read
+  show the home folder as `~`; an argument over 8,192 characters is refused
+  (exit 2); errors are one line, never a traceback (`KX_DEBUG=1` shows it).
+- New: `docs/` (getting started, command reference, MCP guide, library and
+  RAG, security model, test from scratch, troubleshooting) and
+  `tools/security-selftest` (30 hostile-endpoint checks against the installed kx).
 - Includes every change prepared for 0.2.2 below. 0.2.2 was never published to PyPI;
   0.3.0 is the first release that carries it.
 

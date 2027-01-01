@@ -10,6 +10,11 @@ paper library** with BibTeX/APA export, **private Q&A over your own PDFs** and
 an **MCP server** so agents can use all of it. Every answer carries the date of
 its data and its source. macOS, Linux and Windows, Python 3.10+.
 
+**Documentation:** [getting started](docs/getting-started.md) ·
+[command reference](docs/cli-reference.md) · [MCP guide](docs/mcp.md) ·
+[library and RAG](docs/library-and-rag.md) · [security model](docs/security.md) ·
+[test from scratch](docs/testing-from-scratch.md) · [troubleshooting](docs/troubleshooting.md)
+
 ## Install
 
 | Where | Command |

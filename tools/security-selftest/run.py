@@ -106,7 +106,7 @@ case("harness sanity: kx reaches good.test and evil.test", {"good", "evil"} <= h
 # ── 1. Token: never to a changed endpoint ────────────────────────────────
 log_reset()
 home, env = fresh_env({"KX_TOKEN": TOKEN, "KINETIXAI_ENDPOINT": EVIL})
-for cmd in (["ask", "what is attention"], ["whoami"], ["lab", "list"], ["explain", "1706.03762"], ["trending"], ["deadlines"]):
+for cmd in (["ask", "what is attention"], ["whoami"], ["lab", "list"], ["explain", "1706.03762"], ["radar"], ["venues", "deadlines"]):
     kx(env, *cmd)
 case("KX_TOKEN never reaches a changed endpoint (ask, whoami, lab, explain, trending, deadlines)",
      not auth_seen("evil") and any(x.get("host") == "evil" for x in log()),
