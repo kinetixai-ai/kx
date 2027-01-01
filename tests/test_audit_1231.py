@@ -328,7 +328,8 @@ def test_control_characters_never_reach_the_terminal():
 def test_home_folder_is_shown_as_tilde(monkeypatch, tmp_path):
     from kinetixai import output
     monkeypatch.setattr(output.Path if hasattr(output, "Path") else __import__("pathlib").Path, "home", classmethod(lambda cls: tmp_path))
-    assert output.tidy_path(tmp_path / "cfg" / "config.json") == "~/cfg/config.json"
+    import os
+    assert output.tidy_path(tmp_path / "cfg" / "config.json") == os.path.join("~", "cfg", "config.json")
     assert output.tidy_path("/etc/kx") == "/etc/kx"
     assert output.tidy_path(str(tmp_path) + "x/a") == str(tmp_path) + "x/a"  # a sibling folder is not home
 
