@@ -116,3 +116,10 @@ def test_cursor_and_claude_code_snippets():
     assert cc["format"] == "shell"
     assert cc["snippet"] == 'claude mcp add --transport stdio --scope user kinetixai -- "/opt/my tools/kx" mcp'
     assert runner.invoke(cli.app, ["mcp", "--config", "claude-code", "--write"]).exit_code == 2
+
+
+@pytest.fixture(autouse=True)
+def _no_carried_env(monkeypatch):
+    # These tests pin the exact config shape; carrying the test's own KX_DATA_DIR is tested elsewhere.
+    from kinetixai import mcp_server
+    monkeypatch.setattr(mcp_server, "carried_env", lambda: {})

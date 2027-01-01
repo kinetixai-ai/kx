@@ -114,3 +114,10 @@ def test_write_usage_errors(home, args):
     assert res.exit_code == 2, res.output
     assert "Traceback" not in res.output
     assert not (home / ".gemini").exists()
+
+
+@pytest.fixture(autouse=True)
+def _no_carried_env(monkeypatch):
+    # These tests pin the exact config shape; carrying the test's own KX_DATA_DIR is tested elsewhere.
+    from kinetixai import mcp_server
+    monkeypatch.setattr(mcp_server, "carried_env", lambda: {})

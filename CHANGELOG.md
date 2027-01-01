@@ -53,6 +53,11 @@
   so kx treats them like a remote Ollama: not used for answers or embeddings
   unless you set `allow_remote_ollama`. `--model llama3.1` uses the installed
   tag (such as `llama3.1:8b`).
+- `kx mcp --config CLIENT` copies `KX_DATA_DIR`, `KX_CONFIG_DIR`,
+  `KINETIXAI_ENDPOINT` and `KX_NO_KEYRING` from your shell into the client's
+  config, so the agent sees the same library (and notes) as your terminal.
+  Existing `env` entries are kept; tokens and endpoints with a user name or
+  password are never copied.
 - KinetixAI commands: `kx radar` (Research Radar), `kx explain`, `kx venues
   deadlines|list|show`, `kx authors find|works`, `kx primers`, `kx atlas`,
   `kx lab` (My Paper Lab), `kx open`.

@@ -125,6 +125,12 @@ Example prompts:
 
 ## Your own papers and documents
 
+If you set `KX_DATA_DIR`, `KX_CONFIG_DIR`, `KINETIXAI_ENDPOINT` or `KX_NO_KEYRING`
+in your shell, `kx mcp --config` copies them into the client's config (as
+`env`), so the agent's kx uses the same library, notes and site as your
+terminal. Without them the agent starts kx with its default folders. Tokens are
+never copied.
+
 The tools that read your own data are off until you turn them on. Give every
 flag you want in one command: each `--write` sets the whole argument list, and
 kx warns if it drops a flag the previous setup had.

@@ -682,11 +682,45 @@ def server_args(private_rag: bool = False, library_search: bool = False, notes: 
             + ([NOTES_WRITE_FLAG] if notes_write else [NOTES_FLAG] if notes else []))
 
 
+# Settings the client must pass on so its kx uses the same data, settings and site as this shell.
+# Never a token: KX_TOKEN stays out of client config files.
+CARRIED_ENV = ("KX_DATA_DIR", "KX_CONFIG_DIR", "KINETIXAI_ENDPOINT", "KX_NO_KEYRING")
+
+
+def carried_env() -> dict:
+    """The kx settings set in this shell: an agent client starts kx without them, so without this it
+    would read another data folder (no notes, no library) or another site."""
+    out = {}
+    for k in CARRIED_ENV:
+        v = (os.environ.get(k) or "").strip()
+        if not v:
+            continue
+        if k in ("KX_DATA_DIR", "KX_CONFIG_DIR"):
+            v = str(Path(v).expanduser().resolve())
+        if k == "KINETIXAI_ENDPOINT":
+            from urllib.parse import urlsplit
+            try:
+                u = urlsplit(v)
+            except ValueError:
+                continue
+            if u.scheme not in ("https", "http") or "@" in (u.netloc or "") or not u.hostname:
+                continue  # never copy a user name or password into a client's config; kx refuses such an endpoint anyway
+        out[k] = v
+    return out
+
+
 def config_snippet(client: str, cmd: str | None = None, private_rag: bool = False,
                    library_search: bool = False, notes: bool = False, notes_write: bool = False) -> dict:
+    return _with_env_note(_snippet(client, cmd, private_rag, library_search, notes, notes_write))
+
+
+def _snippet(client: str, cmd: str | None, private_rag: bool, library_search: bool, notes: bool = False,
+             notes_write: bool = False) -> dict:
     cmd = cmd or command_path()
     args = server_args(private_rag, library_search, notes, notes_write)
-    std = json.dumps({"mcpServers": {"kinetixai": {"command": cmd, "args": args}}}, indent=2)
+    env = carried_env()
+    base = {"command": cmd, "args": args, **({"env": env} if env else {})}
+    std = json.dumps({"mcpServers": {"kinetixai": base}}, indent=2)
     args_flow = json.dumps(args)  # ["mcp"] is valid JSON, YAML flow and TOML
     words = " ".join(args)
     home = "~"
@@ -702,12 +736,14 @@ def config_snippet(client: str, cmd: str | None = None, private_rag: bool = Fals
                 "format": "json", "snippet": std, "note": "Cline reloads the server list on save."}
     if client == "cursor":
         # Cursor's field table marks "type" as required (its examples leave it out).
-        cur = json.dumps({"mcpServers": {"kinetixai": {"type": "stdio", "command": cmd, "args": args}}}, indent=2)
+        cur = json.dumps({"mcpServers": {"kinetixai": {"type": "stdio", **base}}}, indent=2)
         return {"client": client, "file": f"{home}/.cursor/mcp.json (or .cursor/mcp.json in a project)",
                 "format": "json", "snippet": cur,
                 "note": "Merge into mcpServers, or run: kx mcp --config cursor --write"}
     if client == "claude-code":
-        snippet = f"claude mcp add --transport stdio --scope user kinetixai -- {_shell_cmd(cmd)} {words}"
+        flags = "".join(" --env " + _shell_cmd(k + "=" + v) for k, v in env.items())
+        # --env takes several values: other options stand between it and the name, as Claude Code's docs say.
+        snippet = f"claude mcp add{flags} --transport stdio --scope user kinetixai -- {_shell_cmd(cmd)} {words}"
         return {"client": client, "file": "terminal", "format": "shell", "snippet": snippet,
                 "note": "--scope user stores it in ~/.claude.json for all your projects; use --scope project "
                         "to write .mcp.json in the current project instead."}
@@ -753,6 +789,14 @@ def config_snippet(client: str, cmd: str | None = None, private_rag: bool = Fals
                 "note": "mcpo exposes the tools as an OpenAPI server. In Open WebUI: Settings > Tools > "
                         "add http://localhost:8000."}
     raise ValueError(f"unknown client {client!r}; choose from: {', '.join(CLIENTS)}")
+
+
+def _with_env_note(snip: dict) -> dict:
+    env = carried_env()
+    if env and (snip.get("format") in ("yaml", "toml") or snip.get("client") == "open-webui"):
+        snip["note"] = ((snip.get("note") or "") + " Also set these for the server, as this shell has them: "
+                        + ", ".join(k + "=" + v for k, v in env.items()) + ".")
+    return snip
 
 
 # ── Writing the config for JSON clients ──────────────────────────────────
@@ -863,6 +907,8 @@ def write_config(client: str, file: Path | str | None = None, cmd: str | None = 
     new_args = entry.get("args") or []
     dropped = [f for f in flags if f in old_args and f not in new_args
                and not (f == NOTES_FLAG and NOTES_WRITE_FLAG in new_args)]  # --notes-write includes --notes
+    if isinstance(current, dict) and isinstance(current.get("env"), dict):
+        merged["env"] = {**current["env"], **(entry.get("env") or {})}  # add to the user's env, never drop it
     changed = current != merged
     backup = None
     if changed:
