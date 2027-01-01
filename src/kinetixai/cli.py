@@ -1131,7 +1131,7 @@ def rag_index_cmd(
         mode = f"BM25 + {summary['embeddings']} embeddings" if summary["embeddings"] else "BM25 keyword search"
         output.console.print(f"[green]Indexed[/green] {summary['documents']} documents, "
                              f"{summary['chunks']} chunks ({mode}).")
-        output.console.print(f"[dim]{output.escape(output.tidy_path(summary['index']))}. Stored on this machine only.[/dim]")
+        output.console.print(f"[dim]Saved to {output.escape(output.tidy_path(summary['index']))}  (this machine only)[/dim]")
 
 
 @rag_app.command("ask")

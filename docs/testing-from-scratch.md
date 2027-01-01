@@ -21,7 +21,7 @@ so your real library, settings and token are never touched.
 
 ```bash
 export KXT=~/kx-test                      # everything for this test lives here
-rm -rf "$KXT" && mkdir -p "$KXT" && cd "$KXT"
+rm -rf "$KXT" && mkdir -p -m 700 "$KXT" && cd "$KXT"
 
 # kx's own folders for this test, so your normal setup is untouched
 export KX_CONFIG_DIR="$KXT/config" KX_DATA_DIR="$KXT/data" KX_NO_KEYRING=1

@@ -53,7 +53,7 @@ def test_model_default_means_the_configured_model(monkeypatch):
     monkeypatch.setattr(rag, "retrieve", lambda *a, **k: ([{"n": 1, "text": "lora adapts", "title": "LoRA"}], "keyword"))
     monkeypatch.setattr(ollama, "models", lambda url, why=None: ["llama3.2:latest"])
     seen = {}
-    monkeypatch.setattr(ollama, "has_model", lambda installed, m: seen.setdefault("m", m) and False)
+    monkeypatch.setattr(ollama, "resolve_model", lambda installed, m: seen.setdefault("m", m) and None)
     rag.ask("lora", model="default")
     assert seen["m"] != "default"
 
@@ -68,3 +68,27 @@ def test_new_parent_folders_are_private_too(tmp_path):
         os.umask(old)
     assert stat.S_IMODE((tmp_path / "a").stat().st_mode) == 0o700
     assert stat.S_IMODE((tmp_path / "a" / "b").stat().st_mode) == 0o700
+
+
+def test_installed_model_tag_is_used():
+    from kinetixai.rag import ollama
+    assert ollama.resolve_model(["llama3.1:8b", "nomic-embed-text:latest"], "llama3.1") == "llama3.1:8b"
+    assert ollama.resolve_model(["llama3.1:latest"], "llama3.1") == "llama3.1:latest"
+    assert ollama.resolve_model(["llama3.1:8b", "llama3.1:70b"], "llama3.1") is None
+    assert ollama.resolve_model(["nomic-embed-text:latest"], "llama3.1") is None
+
+
+def test_focus_keeps_the_named_paper():
+    ps = [{"n": 1, "key": "arxiv:2607.23838", "title": "TriShieldRAG: 3 Rings", "text": "we propose"},
+          {"n": 2, "key": "arxiv:1810.04805", "title": "BERT", "text": "E[CLS] Tok 1"},
+          {"n": 3, "key": "notes:arxiv:1706.03762", "title": "Your notes", "text": "testing"},
+          {"n": 4, "key": "arxiv:2607.23838", "title": "TriShieldRAG: 3 Rings", "text": "ingest guard"}]
+    kept = rag._focus("whats TriShieldRAG??", ps)
+    assert [p["key"] for p in kept] == ["arxiv:2607.23838", "arxiv:2607.23838"] and [p["n"] for p in kept] == [1, 2]
+    assert rag._focus("what is attention", ps) == ps
+
+
+def test_no_match_names_the_missing_term(monkeypatch):
+    monkeypatch.setattr(rag, "retrieve", lambda *a, **k: ([], "keyword"))
+    res = rag.ask("whats TriShieldRAG??", llm=False)
+    assert "TriShieldRAG" in res["note"] and "kx library add" in res["note"]

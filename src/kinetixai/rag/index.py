@@ -554,16 +554,36 @@ papers please mean means meaning define definition work works""".split())
 
 def _missing_terms(question: str, passages: list[dict]) -> list[str]:
     """Distinctive words of the question (names like TriShieldRAG) that no passage contains."""
-    words = re.findall(r"[A-Za-z][A-Za-z0-9\-]{3,}", question or "")
     text = " ".join(((p.get("text") or "") + " " + (p.get("title") or "")) for p in passages).lower()
+    return [w for w in _distinctive(question) if w.lower() not in text][:3]
+
+
+def _focus(question: str, passages: list[dict]) -> list[dict]:
+    """When the question names something (TriShieldRAG) and some passages mention it, keep those and
+    the other passages of the same documents: a passage that matched only on "what is" is noise."""
+    terms = [w.lower() for w in _distinctive(question)]
+    if not terms:
+        return passages
+    def hits(p):
+        t = ((p.get("text") or "") + " " + (p.get("title") or "")).lower()
+        return any(w in t for w in terms)
+    docs = {p.get("key") for p in passages if hits(p)}
+    if not docs:
+        return passages
+    kept = [p for p in passages if hits(p) or p.get("key") in docs]
+    for i, p in enumerate(kept, 1):
+        p["n"] = i  # citation numbers follow what is shown
+    return kept
+
+
+def _distinctive(question: str) -> list[str]:
     out: list[str] = []
-    for w in words:
-        lw = w.lower()
-        distinctive = any(c.isupper() for c in w[1:]) or any(c.isdigit() for c in w) or len(w) >= 12
-        if lw in _STOP or not distinctive or lw in text or w in out:
+    for w in re.findall(r"[A-Za-z][A-Za-z0-9\-]{3,}", question or ""):
+        if w.lower() in _STOP or w in out:
             continue
-        out.append(w)
-    return out[:3]
+        if any(c.isupper() for c in w[1:]) or any(c.isdigit() for c in w) or len(w) >= 12:
+            out.append(w)
+    return out
 
 
 def ask(question: str, k: int = 5, llm: bool = True, model: str | None = None, confined: bool = False) -> dict:
@@ -601,8 +621,12 @@ def ask(question: str, k: int = 5, llm: bool = True, model: str | None = None, c
     elif skipped:
         result["note"] = skipped[0][0].upper() + skipped[0][1:] + "."
     if not passages:
-        result["note"] = "No passage in your library matches that question."
+        missing = _missing_terms(question, [])
+        result["note"] = ("No passage in your library matches that question."
+                          + (f" {', '.join(missing)} may not be in your library: add it with kx library add "
+                             "<arXiv id or PDF>, then kx rag index." if missing else ""))
         return done(result)
+    passages = result["passages"] = _focus(question, passages)
     missing = _missing_terms(question, passages)
     if missing:
         # The best passages do not contain the question's own key words: say so, so that a nearby
@@ -626,8 +650,17 @@ def ask(question: str, k: int = 5, llm: bool = True, model: str | None = None, c
         result["note"] = (f"{why[0]} Here are the best passages." if why else
                           f"{shown} is not running, so here are the best passages. Start Ollama for written answers.")
         return done(result)
-    if not ollama.has_model(installed, model):
-        result["note"] = f"Model {model} is not pulled. Run: ollama pull {model}. Showing passages instead."
+    use = ollama.resolve_model(installed, model)
+    if use is None:
+        tags = [m for m in installed if m.split(":")[0] == model.split(":")[0]]
+        have = [m for m in installed if "embed" not in m][:5]
+        if len(tags) > 1:
+            result["note"] = (f"Several {model} models are installed ({', '.join(tags)}): pick one with --model or "
+                              f"`kx config set ollama_model {tags[0]}`. Showing passages instead.")
+        else:
+            result["note"] = (f"Model {model} is not pulled. Run: ollama pull {model}"
+                              + (f", or use one you have: kx config set ollama_model {have[0]}" if have else "")
+                              + ". Showing passages instead.")
         return done(result)
     context = "\n\n".join(_fence(p) for p in passages)
     messages = [
@@ -637,7 +670,7 @@ def ask(question: str, k: int = 5, llm: bool = True, model: str | None = None, c
     sent.append("question and passages")
     try:
         with ollama.client(url, httpx.Timeout(ANSWER_TIMEOUT, connect=5.0), deadline=ANSWER_DEADLINE) as cl:
-            result["answer"] = ollama.chat(url, model, messages, cl) or None
+            result["answer"] = ollama.chat(url, use, messages, cl) or None  # the installed tag
         result["model"] = model
         cites = check_citations(result["answer"], passages)
         result["citations_checked"] = cites
@@ -651,6 +684,9 @@ def ask(question: str, k: int = 5, llm: bool = True, model: str | None = None, c
         if "timed out" in str(exc):
             result["note"] = (f"Ollama did not finish its answer in time (nothing for {int(ANSWER_TIMEOUT)} s, "
                               f"or more than {int(ANSWER_DEADLINE)} s in total), so here are the best passages.")
+        elif "HTTP 404" in str(exc):
+            result["note"] = (f"Ollama says it has no model {use}. Run: ollama pull {model}, or pick one from "
+                              "`ollama list` with --model. Showing passages instead.")
         else:
             result["note"] = f"{str(exc).replace(url, config.redact_url(url))} Showing passages instead."
     return done(result)
