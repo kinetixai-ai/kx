@@ -475,6 +475,7 @@ def test_reference_markers_in_passages_are_not_citations():
 
 def test_reader_answer_labels_notes(arxiv_paper, monkeypatch):
     from kinetixai.rag import ollama
+    monkeypatch.setattr(ollama, "models", lambda url, why=None: ["llama3.1:8b"])
     seen = {}
     monkeypatch.setattr(ollama, "chat", lambda url, model, messages, cl: seen.setdefault("m", messages) and "ok [1]")
     doc = reader.open_doc("1706.03762")
@@ -589,6 +590,7 @@ def test_notes_export_file_is_private(tmp_path):
 
 def test_reader_answer_with_a_bad_citation_is_flagged(arxiv_paper, monkeypatch):
     from kinetixai.rag import ollama
+    monkeypatch.setattr(ollama, "models", lambda url, why=None: ["llama3.1:8b"])
     monkeypatch.setattr(ollama, "chat", lambda *a, **k: "it is ranked [9]")
     doc = reader.open_doc("1706.03762")
     res = reader.ask(doc, "ranked", k=2, llm=True)

@@ -722,7 +722,16 @@ def _llm_answer(doc: Doc, q: str, picked: list[dict], *, model: str | None, conf
     url = cfg["ollama_url"]
     if not rag_index.ollama_allowed(cfg, confined=confined):
         return {"note": "Ollama is not on this machine and allow_remote_ollama is off; passages only."}
+    if model and model.strip().lower() in ("default", "auto"):
+        model = None
     model = model or cfg.get("ollama_model")
+    installed = ollama.models(url)
+    if installed is None:
+        return {"note": "Ollama is not running on this machine, so here are the passages. Start it for written answers."}
+    use = ollama.resolve_model(installed, model)
+    if use is None:
+        return {"note": f"Model {model} is not pulled. Run: ollama pull {model}, or pick one from `ollama list` "
+                        "with --model. Passages only."}
     def source(p):
         # The user's notes are marked as notes, so the answer never presents a note as the paper's finding.
         return f"the user's own note on {doc.key}" if p.get("note_id") else doc.title
@@ -737,7 +746,7 @@ def _llm_answer(doc: Doc, q: str, picked: list[dict], *, model: str | None, conf
     try:
         import httpx
         with ollama.client(url, httpx.Timeout(rag_index.ANSWER_TIMEOUT), deadline=rag_index.ANSWER_DEADLINE) as cl:
-            answer = ollama.chat(url, model, messages, cl) or None
+            answer = ollama.chat(url, use, messages, cl) or None
     except net.SourceError as exc:
         return {"note": f"{str(exc).replace(url, config.redact_url(url))} Passages only.",
                 "local": ollama.is_local(url), "sent_to_ollama": ["question and passages"]}
