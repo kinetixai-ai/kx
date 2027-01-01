@@ -534,13 +534,31 @@ def tighten_dir(path: Path) -> None:
         os.close(fd)
 
 
+def make_private_dirs(folder: Path) -> None:
+    """Create folder and any missing parents owner-only (0700). mkdir(parents=True, mode=...) gives
+    the mode to the last folder only, so a new parent such as cache/ would follow the umask."""
+    missing = []
+    p = Path(folder)
+    while not p.exists() and p != p.parent:
+        missing.append(p)
+        p = p.parent
+    for d in reversed(missing):
+        try:
+            d.mkdir(mode=0o700)
+        except FileExistsError:
+            pass
+
+
 def write_text_atomic(path: Path, text: str, private: bool = False) -> None:
     """Write via a temp file and os.replace, which is atomic on POSIX and Windows.
 
     private=True: the file is created owner-only (0600) and a new parent
     directory 0700, so other OS users on the machine cannot read it (POSIX;
     on Windows the user profile's ACLs do that)."""
-    path.parent.mkdir(parents=True, exist_ok=True, **({"mode": 0o700} if private else {}))
+    if private:
+        make_private_dirs(path.parent)
+    else:
+        path.parent.mkdir(parents=True, exist_ok=True)
     if private:
         tighten_dir(path.parent)
     tmp = path.with_name(path.name + ".tmp")

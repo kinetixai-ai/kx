@@ -56,3 +56,15 @@ def test_model_default_means_the_configured_model(monkeypatch):
     monkeypatch.setattr(ollama, "has_model", lambda installed, m: seen.setdefault("m", m) and False)
     rag.ask("lora", model="default")
     assert seen["m"] != "default"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX modes")
+def test_new_parent_folders_are_private_too(tmp_path):
+    from kinetixai import config
+    old = os.umask(0o022)
+    try:
+        config.write_text_atomic(tmp_path / "a" / "b" / "c.json", "{}", private=True)
+    finally:
+        os.umask(old)
+    assert stat.S_IMODE((tmp_path / "a").stat().st_mode) == 0o700
+    assert stat.S_IMODE((tmp_path / "a" / "b").stat().st_mode) == 0o700
