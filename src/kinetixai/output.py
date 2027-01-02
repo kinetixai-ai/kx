@@ -26,9 +26,21 @@ def clean(text) -> str:
 def escape(text) -> str:
     return _rich_escape(clean(text))
 from rich import box
-from rich.table import Table
+from rich.panel import Panel
+from rich.table import Table as _RichTable
 
 from .models import Paper, Researcher
+
+def Table(*args, **kw) -> _RichTable:  # noqa: N802 - a drop-in for rich's Table with kx's house style
+    """Every kx table: rounded grey frame, cyan bold headers, left-aligned bold title."""
+    kw.setdefault("box", box.ROUNDED)
+    kw.setdefault("header_style", "bold cyan")
+    kw.setdefault("border_style", "bright_black")
+    kw.setdefault("title_style", "bold")
+    kw.setdefault("title_justify", "left")
+    kw.setdefault("pad_edge", True)
+    return _RichTable(*args, **kw)
+
 
 console = Console()
 err = Console(stderr=True)
@@ -53,8 +65,19 @@ def emit_json(data) -> None:
     sys.stdout.flush()
 
 
-def warn(msg: str) -> None:
-    err.print(f"[yellow]warning:[/yellow] {escape(str(msg))}", soft_wrap=True)
+def _hint(hint: str | None) -> None:
+    if hint:
+        err.print(f"  [cyan]hint:[/cyan] {escape(str(hint))}", soft_wrap=True)
+
+
+def warn(msg: str, *, hint: str | None = None) -> None:
+    err.print(f"[bold yellow]warning:[/bold yellow] {escape(str(msg))}", soft_wrap=True)
+    _hint(hint)
+
+
+def ok(msg: str) -> None:
+    """A finished action: one green check line on stdout (msg is already markup-safe)."""
+    console.print(f"[green]✓[/green] {msg}", soft_wrap=True)
 
 
 # Set by cli.main() when the command line asks for --json, so that errors are
@@ -64,17 +87,18 @@ JSON_ERRORS = False
 _json_error_emitted = False
 
 
-def error(msg: str, *, json_object: bool = True) -> None:
+def error(msg: str, *, json_object: bool = True, hint: str | None = None) -> None:
     """Report an error on stderr, and in --json mode as one object on stdout.
 
     A command that reports per-item failures inside its own JSON result passes json_object=False,
     so stdout stays a single document: the command's result, which lists what failed.
     """
     global _json_error_emitted
-    err.print(f"[red]error:[/red] {escape(str(msg))}", soft_wrap=True)
+    err.print(f"[bold red]error:[/bold red] {escape(str(msg))}", soft_wrap=True)
+    _hint(hint)
     if json_object and JSON_ERRORS and not _json_error_emitted:
         _json_error_emitted = True
-        emit_json({"ok": False, "error": str(msg)})
+        emit_json({"ok": False, "error": str(msg), **({"hint": str(hint)} if hint else {})})
 
 
 def _short_authors(authors: list[str], n: int = 3) -> str:
@@ -235,26 +259,36 @@ def library_table(items: list[dict]) -> None:
 
 def rag_result(res: dict) -> None:
     if res.get("answer"):
-        console.print(escape(res["answer"]))
-        console.print()
+        where = "on this machine" if res.get("local") else "sent to Ollama"
+        _answer_panel(res["answer"], where, res.get("model"))
+        t = Table(title="Sources", expand=True)
+        t.add_column("#", style="bold", width=4, no_wrap=True)
+        t.add_column("Paper", ratio=3)
+        t.add_column("Page", width=5)
+        t.add_column("Key", style="dim", ratio=1, overflow="fold")
+        for p in res["passages"]:
+            t.add_row(f"\\[{p['n']}]", escape(p["title"]), str(p.get("page") or ""), escape(p["key"]))
+        console.print(t)
         console.print(f"[dim]Answered by {escape(res.get('model') or '')} via Ollama "
                       f"({res['retrieval']} retrieval).[/dim]")
-        console.print("[dim]Sources[/dim]")
-        for p in res["passages"]:
-            page = f", p. {p['page']}" if p.get("page") else ""
-            console.print(f"  \\[{p['n']}] {escape(p['title'])}{page}  [dim]{escape(p['key'])}[/dim]")
     else:
         if res.get("note"):
-            console.print(f"[dim]{escape(res['note'])}[/dim]")
-            console.print()
+            console.print(f"[bold yellow]![/bold yellow] [yellow]{escape(res['note'])}[/yellow]", soft_wrap=True)
+        rows = []
         for p in res["passages"]:
             page = f", p. {p['page']}" if p.get("page") else ""
-            console.print(f"[bold]\\[{p['n']}] {escape(p['title'])}{page}[/bold]  [dim]{escape(p['key'])}[/dim]")
             text = p["text"]
-            console.print("    " + escape(text[:600] + ("..." if len(text) > 600 else "")))
-            console.print()
+            rows.append((f"\\[{p['n']}]", escape(p["title"] + page) + f"\n[dim]{escape(p['key'])}[/dim]",
+                         escape(text[:600] + ("..." if len(text) > 600 else ""))))
+        t = Table(title="Passages", expand=True, show_lines=True)
+        t.add_column("#", style="bold", width=4, no_wrap=True)
+        t.add_column("Paper", ratio=1)
+        t.add_column("Passage", ratio=3)
+        for r in rows:
+            t.add_row(*r)
+        console.print(t)
     if res.get("local"):
-        console.print("[dim]Private: retrieval and answer ran on this machine; nothing was sent anywhere.[/dim]")
+        console.print("[green]●[/green] [dim]Private: retrieval and answer ran on this machine; nothing was sent anywhere.[/dim]")
     else:
         console.print(f"[yellow]Note:[/yellow] text was sent to the Ollama server at {escape(res['ollama_url'])}.")
 
@@ -704,19 +738,40 @@ def reader_refs(refs: list[dict]) -> None:
         console.print(f"[dim][{r['n']}][/dim] {escape(_clip(r['text'], 220))} {tail}", soft_wrap=True)
 
 
+def _answer_panel(text: str, where: str, model: str | None) -> None:
+    sub = "  ·  ".join(x for x in (f"model {escape(model)}" if model else "", where) if x)
+    console.print(Panel(escape(text.strip()), title="[bold]Answer[/bold]", title_align="left",
+                        subtitle=f"[dim]{sub}[/dim]" if sub else None, subtitle_align="right",
+                        border_style="cyan", padding=(0, 1)))
+
+
+def _passage_table(rows: list[tuple[str, str, str]], title: str) -> None:
+    t = Table(title=title, expand=True, show_lines=True)
+    t.add_column("#", style="bold", width=4, no_wrap=True)
+    t.add_column("Where", style="dim", no_wrap=True)
+    t.add_column("Passage", ratio=1)
+    for n, where, text in rows:
+        t.add_row(n, where, text)
+    console.print(t)
+
+
 def reader_answer(res: dict) -> None:
     if res.get("answer"):
-        console.print(escape(res["answer"].strip()))
-        console.print()
+        where = "on this machine" if res.get("local") else "sent to Ollama"
+        _answer_panel(res["answer"], where, res.get("model"))
     if res.get("note"):
-        console.print(f"[yellow]{escape(res['note'])}[/yellow]")
+        console.print(f"[bold yellow]![/bold yellow] [yellow]{escape(res['note'])}[/yellow]", soft_wrap=True)
     if not res.get("passages"):
         console.print("[dim]No passage of the paper matches that question.[/dim]")
         return
-    console.print("[dim]From the paper:[/dim]" if not res.get("answer") else "[dim]Passages:[/dim]")
+    rows = []
     for p in res["passages"]:
-        where = ("your note" + (f", p. {p['page']}" if p.get("page") else "")) if p.get("note_id") else f"p. {p['page']}"
-        console.print(f"  [bold]\\[{p['n']}] {where}[/bold]  {escape(_clip(p['text'], 400))}", soft_wrap=True)
+        who = "note added by an AI agent" if p.get("by_agent") else "your note"
+        where = (who + (f", p. {p['page']}" if p.get("page") else "")) if p.get("note_id") else f"p. {p['page']}"
+        rows.append((f"\\[{p['n']}]", escape(where), escape(_clip(p["text"], 400))))
+    _passage_table(rows, "Passages" if res.get("answer") else "From the paper")
+    if res.get("retrieval"):
+        console.print(f"[dim]Found by {escape(res['retrieval'].replace('bm25', 'keyword search (BM25)'))}.[/dim]", soft_wrap=True)
 
 
 def notes_table(items: list[dict]) -> None:
@@ -724,20 +779,22 @@ def notes_table(items: list[dict]) -> None:
         console.print("[dim]No notes yet. Add one: kx notes add 1706.03762 \"...\" --page 3[/dim]")
         return
     table = Table(box=box.SIMPLE_HEAD)
-    for col in ("Id", "Paper", "Page", "Kind", "Note", "Tags"):
+    for col in ("Id", "Paper", "Page", "Kind", "Note", "Tags", "By"):
         table.add_column(col)
     for n in items:
         body = n.get("text") or ""
         if n.get("quote"):
             body = f"“{_clip(n['quote'], 60)}” {body}".strip()
         table.add_row(escape(n["id"]), escape(n["paper"]), str(n.get("page") or ""), escape(n.get("kind") or ""),
-                      escape(_clip(body, 80)), escape(" ".join("#" + t for t in n.get("tags") or [])))
+                      escape(_clip(body, 80)), escape(" ".join("#" + t for t in n.get("tags") or [])),
+                      "AI agent" if n.get("source") == "agent" else "you")
     console.print(table)
 
 
 def note_detail(n: dict) -> None:
     where = f"  p. {n['page']}" if n.get("page") else ""
-    console.print(f"[bold]{escape(n['id'])}[/bold]  {escape(n['paper'])}{where}  [dim]{escape(n.get('kind') or '')}[/dim]")
+    by = "  [yellow]added by an AI agent[/yellow]" if n.get("source") == "agent" else ""
+    console.print(f"[bold]{escape(n['id'])}[/bold]  {escape(n['paper'])}{where}  [dim]{escape(n.get('kind') or '')}[/dim]{by}")
     if n.get("quote"):
         console.print(f"[italic]“{escape(n['quote'])}”[/italic]")
     if n.get("text"):

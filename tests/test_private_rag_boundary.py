@@ -1461,6 +1461,13 @@ def test_ollama_variants_are_refused_or_direct(notes, monkeypatch, servers, temp
         for var in ("ALL_PROXY", "HTTP_PROXY", "all_proxy", "http_proxy"):
             monkeypatch.setenv(var, px)
         monkeypatch.setattr(ollama, "models", REAL_OLLAMA_MODELS)
+        # A refused URL falls back to the default. Point the default at a port known to be closed, so a
+        # real Ollama on this machine's 11434 cannot answer and make the refusal look like a pass-through.
+        import socket as _socket
+        with _socket.socket() as _s:
+            _s.bind(("127.0.0.1", 0))
+            closed = _s.getsockname()[1]
+        monkeypatch.setitem(config.DEFAULTS, "ollama_url", f"http://127.0.0.1:{closed}")
         res = runner.invoke(cli.app, ["config", "set", "ollama_url", url])
         assert (res.exit_code == 0) is accepted, res.output
         if "0.0.0.0" not in url:  # OLLAMA_HOST=0.0.0.0[:port] means localhost (Ollama's own convention)

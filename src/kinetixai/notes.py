@@ -78,7 +78,50 @@ def paper_key(ref: str, *, allow_paths: bool = True) -> str:
             return e["key"]
     except Exception:  # noqa: BLE001 - an unreadable library is not this module's problem
         pass
-    raise NotesError(f"{ref[:80]!r} is not an arXiv id, DOI, library key or PDF.")
+    msg = f"{ref[:80]!r} is not an arXiv id, DOI, library key or PDF."
+    if re.search(r"\.(json|md|markdown|txt|csv)$", ref, re.I):
+        msg += " (If you meant to export to that file, use -o: kx notes export -o notes.md)"
+    raise NotesError(msg)
+
+
+import contextlib
+import os
+import threading
+
+_LOCK = threading.Lock()
+
+
+@contextlib.contextmanager
+def _locked():
+    """One writer at a time: a lock in this process, and an advisory file lock across processes
+    (the CLI and an MCP server can run at once). Best effort where the platform has neither."""
+    with _LOCK:
+        path = notes_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        lock = path.with_name(path.name + ".lock")
+        fd = os.open(lock, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        try:
+            try:
+                import fcntl
+                fcntl.flock(fd, fcntl.LOCK_EX)
+            except ImportError:  # Windows
+                try:
+                    import msvcrt
+                    msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
+                except (ImportError, OSError):
+                    pass
+            yield
+        finally:
+            try:
+                import fcntl
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            except ImportError:
+                try:
+                    import msvcrt
+                    msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+                except (ImportError, OSError):
+                    pass
+            os.close(fd)
 
 
 def load() -> list[dict]:
@@ -108,6 +151,14 @@ def save(items: list[dict]) -> Path:
     return path
 
 
+_MD = re.compile(r"([\\`*_{}\[\]<>()#+!|~])")
+
+
+def _md(text) -> str:
+    """Escape Markdown and HTML in exported text, so a note or title cannot add links or markup."""
+    return _MD.sub(r"\\\1", " ".join(str(text or "").split()))
+
+
 def _tags(tags) -> list[str]:
     out = []
     for t in tags or []:
@@ -124,7 +175,7 @@ def _tags(tags) -> list[str]:
 
 
 def add(paper: str, text: str = "", *, page: int | None = None, quote: str | None = None,
-        tags: list[str] | None = None, kind: str = "note") -> dict:
+        tags: list[str] | None = None, kind: str = "note", source: str = "user") -> dict:
     kind = (kind or "note").lower()
     if kind not in KINDS:
         raise NotesError(f"kind must be one of: {', '.join(KINDS)}.")
@@ -135,12 +186,19 @@ def add(paper: str, text: str = "", *, page: int | None = None, quote: str | Non
         raise NotesError("a note needs text, a quote (--quote), or both.")
     if page is not None and not 1 <= int(page) <= 10_000:
         raise NotesError("page must be a number from 1.")
-    items = load()
-    now = _now()
-    note = {"id": "n" + secrets.token_hex(4), "paper": paper_key(paper), "kind": kind, "text": text,
-            "quote": quote, "page": int(page) if page else None, "tags": _tags(tags), "created": now, "updated": now}
-    items.append(note)
-    save(items)
+    if source not in ("user", "agent"):
+        raise NotesError("source must be user or agent.")
+    tags_ok = _tags(tags)
+    with _locked():
+        items = load()
+        now = _now()
+        note = {"id": "n" + secrets.token_hex(4), "paper": paper_key(paper), "kind": kind, "text": text,
+                "quote": quote, "page": int(page) if page else None, "tags": tags_ok, "created": now, "updated": now}
+        # A note an AI agent added (MCP notes_add) says so, everywhere it is shown or used.
+        if source == "agent":
+            note["source"] = "agent"
+        items.append(note)
+        save(items)
     return note
 
 
@@ -152,7 +210,7 @@ def get(note_id: str, items: list[dict] | None = None) -> dict:
     return n
 
 
-def edit(note_id: str, *, text: str | None = None, tags: list[str] | None = None, add_tags: list[str] | None = None,
+def _edit(note_id: str, *, text: str | None = None, tags: list[str] | None = None, add_tags: list[str] | None = None,
          page: int | None = None, kind: str | None = None) -> dict:
     items = load()
     n = get(note_id, items)
@@ -177,7 +235,7 @@ def edit(note_id: str, *, text: str | None = None, tags: list[str] | None = None
     return n
 
 
-def remove(note_id: str) -> dict:
+def _remove(note_id: str) -> dict:
     items = load()
     n = get(note_id, items)
     items.remove(n)
@@ -224,18 +282,29 @@ def to_markdown(items: list[dict], titles: dict[str, str] | None = None) -> str:
         by.setdefault(n["paper"], []).append(n)
     for key, notes in by.items():
         title = titles.get(key)
-        out.append(f"## {title} ({key})" if title else f"## {key}")
+        out.append(f"## {_md(title)} ({_md(key)})" if title else f"## {_md(key)}")
         if key.startswith("arxiv:"):
             out.append(f"<https://arxiv.org/abs/{key[6:]}>")
         out.append("")
         for n in notes:
             where = f"p. {n['page']}" if n.get("page") else ""
             head = " · ".join(x for x in (n["kind"], where, " ".join("#" + t for t in n.get("tags") or [])) if x)
-            out.append(f"- **{head}** `{n['id']}`")
+            by_agent = " · added by an AI agent" if n.get("source") == "agent" else ""
+            out.append(f"- **{_md(head)}{by_agent}** `{n['id']}`")
             if n.get("quote"):
-                out.append(f"  > {n['quote']}")
+                out.append(f"  > {_md(n['quote'])}")
             if n.get("text"):
                 for line in n["text"].splitlines() or [""]:
-                    out.append(f"  {line}")
+                    out.append(f"  {_md(line)}")
         out.append("")
     return "\n".join(out).rstrip() + "\n"
+
+
+def edit(note_id: str, **kw) -> dict:
+    with _locked():
+        return _edit(note_id, **kw)
+
+
+def remove(note_id: str) -> dict:
+    with _locked():
+        return _remove(note_id)

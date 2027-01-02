@@ -297,6 +297,8 @@ def _notes_docs(warnings: list[str]) -> dict:
     out: dict = {}
     for n in items:
         text = " ".join(x for x in (n.get("quote"), n.get("text"), " ".join("#" + t for t in n.get("tags") or [])) if x)
+        if text and n.get("source") == "agent":
+            text = "[Note added by an AI agent, not by the user] " + text
         if text:
             out.setdefault(n["paper"], []).append((n.get("page"), text))
     return out

@@ -700,7 +700,8 @@ def ask(doc: Doc, question: str, *, k: int = 5, llm: bool = False, model: str | 
         raise ReaderError("give a question.")
     k = max(1, min(int(k or 5), 12))
     passages = _passages(doc)
-    extra = [{"page": n.get("page"), "text": f"{n.get('quote') or ''} {n.get('text') or ''}".strip(), "note_id": n["id"]}
+    extra = [{"page": n.get("page"), "text": f"{n.get('quote') or ''} {n.get('text') or ''}".strip(), "note_id": n["id"],
+              "by_agent": n.get("source") == "agent"}
              for n in (notes or [])]
     allp = passages + extra
     if not allp:
@@ -737,13 +738,15 @@ def _llm_answer(doc: Doc, q: str, picked: list[dict], *, model: str | None, conf
                         "with --model. Passages only."}
     def source(p):
         # The user's notes are marked as notes, so the answer never presents a note as the paper's finding.
-        return f"the user's own note on {doc.key}" if p.get("note_id") else doc.title
+        if p.get("note_id"):
+            return f"a note an AI agent added on {doc.key}" if p.get("by_agent") else f"the user's own note on {doc.key}"
+        return doc.title
     ctx = "\n\n".join(rag_index._fence({"n": p["n"], "title": source(p), "page": p.get("page"), "text": p["text"]})
                        for p in picked)
     has_notes = any(p.get("note_id") for p in picked)
-    head = ("Passages from one paper, and the user's own notes on it (their source says so; a note is the "
-            "user's view, not the paper's finding, so say \"your note\" when you use one)" if has_notes
-            else "Passages from one paper")
+    head = ("Passages from one paper, and notes on it (their source says whose: the user's own, or added by an "
+            "AI agent; a note is not the paper's finding, so say \"your note\" or \"a note an AI agent added\" "
+            "when you use one)" if has_notes else "Passages from one paper")
     messages = [{"role": "system", "content": rag_index.SYSTEM},
                 {"role": "user", "content": f"{head}:\n\n{ctx}\n\nQuestion: {q}"}]
     try:
@@ -757,7 +760,7 @@ def _llm_answer(doc: Doc, q: str, picked: list[dict], *, model: str | None, conf
         return {"note": f"Ollama did not answer ({type(exc).__name__}; is the model {model} pulled?). Passages only.",
                 "local": ollama.is_local(url) and not ollama.is_cloud_model(use), "sent_to_ollama": ["question and passages"]}
     cites = rag_index.check_citations(answer, picked)
-    out = {"answer": answer, "model": model, "citations_checked": cites, "local": ollama.is_local(url) and not ollama.is_cloud_model(use),
+    out = {"answer": answer, "model": use, "citations_checked": cites, "local": ollama.is_local(url) and not ollama.is_cloud_model(use),
            "sent_to_ollama": ["question and passages" + (" and your notes" if has_notes else "")]}
     if answer and cites["unknown"]:
         out["note"] = f"The answer cites passages {cites['unknown']} that were not given: check it against the passages."
