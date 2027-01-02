@@ -80,7 +80,7 @@ def paper_key(ref: str, *, allow_paths: bool = True) -> str:
         pass
     msg = f"{ref[:80]!r} is not an arXiv id, DOI, library key or PDF."
     if re.search(r"\.(json|md|markdown|txt|csv)$", ref, re.I):
-        msg += " To write to a file, give it with -o, for example: kx notes export -o notes.md"
+        msg += " (If you meant to export to that file, use -o: kx notes export -o notes.md)"
     raise NotesError(msg)
 
 

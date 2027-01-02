@@ -109,3 +109,24 @@ def test_answer_text_cannot_inject_markup(monkeypatch):
 def test_option_with_nothing_after_it_gets_an_example(monkeypatch, capsys):
     code, _, err = _main(monkeypatch, capsys, "notes", "export", "-o")
     assert code == 2 and "-o needs a value." in err and "kx notes export -o FILE" in err
+
+
+def test_dash_h_is_text_not_help_and_equals_form_is_offered():
+    assert cli._option_swallows_option(["read", "1706.03762", "--find", "-h"]) is None
+    msg = cli._option_swallows_option(["notes", "add", "1706.03762", "x", "--quote", "--json"])
+    assert msg and "--quote=--json" in msg[1]
+
+
+def test_upgrade_url_from_the_server_is_escaped():
+    import inspect
+    src = inspect.getsource(cli)
+    assert "Plans: {output.escape(exc.upgrade_url)}" in src
+
+
+def test_guard_failure_never_stops_a_command(monkeypatch, capsys):
+    import typer
+    monkeypatch.setattr(typer.main, "get_command", lambda app: (_ for _ in ()).throw(RuntimeError("boom")))
+    monkeypatch.setattr(cli, "app", lambda: (_ for _ in ()).throw(SystemExit(0)))
+    monkeypatch.setattr(cli.updates, "maybe_print", lambda: None)
+    code, _, err = _main(monkeypatch, capsys, "version")
+    assert code == 0 and "boom" not in err and "Traceback" not in err

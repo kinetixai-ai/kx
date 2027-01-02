@@ -33,18 +33,13 @@ from .models import Paper, Researcher
 
 def Table(*args, **kw) -> _RichTable:  # noqa: N802 - a drop-in for rich's Table with kx's house style
     """Every kx table: rounded grey frame, cyan bold headers, left-aligned bold title."""
-    kw["box"] = box.ROUNDED
+    kw.setdefault("box", box.ROUNDED)
     kw.setdefault("header_style", "bold cyan")
     kw.setdefault("border_style", "bright_black")
     kw.setdefault("title_style", "bold")
     kw.setdefault("title_justify", "left")
     kw.setdefault("pad_edge", True)
     return _RichTable(*args, **kw)
-
-
-def heading(text: str, sub: str = "") -> None:
-    """A section heading: bold title and an optional dim line under it (both markup-safe already)."""
-    console.print(f"[bold]{text}[/bold]" + (f"\n[dim]{sub}[/dim]" if sub else ""), soft_wrap=True)
 
 
 console = Console()

@@ -95,7 +95,7 @@ def handled(fn):
             if exc.retry_after:
                 output.err.print(f"[dim]Try again in about {_human_wait(exc.retry_after)}.[/dim]")
             if exc.upgrade_url:
-                output.err.print(f"[dim]Plans: {exc.upgrade_url}[/dim]")
+                output.err.print(f"[dim]Plans: {output.escape(exc.upgrade_url)}[/dim]")
             raise typer.Exit(code=exitcodes.for_status(exc.status))
         except net.SourceError as exc:
             output.error(str(exc))
@@ -154,7 +154,7 @@ def _open(url: str) -> None:
     if not re.fullmatch(r"https?://[^\s\x00-\x1f\x7f]+", str(url or ""), re.IGNORECASE):
         output.error("kx opens only http(s) links; this one was not opened.")
         return
-    output.err.print(f"[dim]opening {url}[/dim]")
+    output.err.print(f"[dim]opening {output.escape(url)}[/dim]")
     webbrowser.open(url)
 
 
@@ -1453,12 +1453,12 @@ def mcp(
         if json_out:
             output.emit_json(res)
         elif not res["changed"]:
-            output.console.print(f"kinetixai is already set up in {res['file']}", soft_wrap=True)
+            output.console.print(f"kinetixai is already set up in {output.escape(str(res['file']))}", soft_wrap=True)
         else:
             verb = "created" if res["created"] else "updated"
             output.ok(f"{verb.capitalize()} {output.escape(str(res['file']))}")
             if res["backup"]:
-                output.console.print(f"[dim]previous file saved as {res['backup']}[/dim]", soft_wrap=True)
+                output.console.print(f"[dim]previous file saved as {output.escape(str(res['backup']))}[/dim]", soft_wrap=True)
             if res.get("dropped_flags"):
                 output.warn(f"the previous setup had {', '.join(res['dropped_flags'])}, which this one does not. "
                             "Give every flag you want in one command, for example: "
@@ -1515,7 +1515,7 @@ def config_show(json_out: bool = JSON) -> None:
                           "data_dir": str(config.data_dir()), "settings_file_ignored": config.refusal()})
         return
     for k, v in config.display(cfg).items():
-        output.console.print(f"{k} = {v}")
+        output.console.print(f"{output.escape(k)} = {output.escape(str(v))}")
     output.console.print(f"[dim]{output.escape(output.tidy_path(config.config_path()))}[/dim]")
 
 
@@ -1530,7 +1530,7 @@ def config_get(key: str = typer.Argument(..., metavar="KEY"), json_out: bool = J
     if json_out:
         output.emit_json({key: shown})
     else:
-        output.console.print(str(shown))
+        output.console.print(output.escape(str(shown)))
 
 
 @config_app.command("set")
@@ -1598,7 +1598,7 @@ _NUMBER = re.compile(r"-\d+(\.\d+)?")
 
 def _meta(p) -> str:
     """What to type after an option, in an example: FILE for paths, else the option's own name."""
-    name = str(p.metavar or p.name or "value").strip("<>_").lower()
+    name = str(p.metavar or p.name or "value").strip("<>[]_").lower()
     return "FILE" if name in ("out", "file", "path", "from_file") else name.upper()
 
 
@@ -1610,7 +1610,7 @@ def _option_swallows_option(args: list[str]) -> tuple[str, str] | None:
     path = ["kx"]
     i = 0
     value_opts: dict = {}
-    known: set[str] = {"--help", "-h"}  # every option name the command has: a value like "-free" still passes
+    known: set[str] = {"--help"}  # every option name the command has: a value like "-free" still passes
 
     def is_group(c):
         return hasattr(c, "get_command") and hasattr(c, "list_commands")
@@ -1647,7 +1647,8 @@ def _option_swallows_option(args: list[str]) -> tuple[str, str] | None:
             if path[1:] == ["notes", "export"]:
                 example = "kx notes export -f json -o notes.json"
             return (f"{tok} needs a value, but the next word is the option {nxt}.",
-                    f"put the value straight after {tok}, for example: {example}")
+                    f"put the value straight after {tok}, for example: {example}"
+                    + (f" (if the value really is {nxt}, write {tok}={nxt})" if tok.startswith("--") else ""))
     if len(args) > i and args[-1] in value_opts:
         tok = args[-1]
         p = value_opts[tok]
@@ -1677,7 +1678,10 @@ def main() -> None:
         # Refused before any work, and not echoed back.
         output.error(f"argument {long + 1} is longer than {MAX_ARG_CHARS} characters.")
         raise SystemExit(exitcodes.USAGE)
-    mixed = _option_swallows_option(args)
+    try:
+        mixed = _option_swallows_option(args)
+    except Exception:  # noqa: BLE001 - a usability check must never stop a command from running
+        mixed = None
     if mixed:
         output.error(mixed[0], hint=mixed[1])
         raise SystemExit(exitcodes.USAGE)
