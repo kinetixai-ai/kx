@@ -700,7 +700,8 @@ def ask(doc: Doc, question: str, *, k: int = 5, llm: bool = False, model: str | 
         raise ReaderError("give a question.")
     k = max(1, min(int(k or 5), 12))
     passages = _passages(doc)
-    extra = [{"page": n.get("page"), "text": f"{n.get('quote') or ''} {n.get('text') or ''}".strip(), "note_id": n["id"]}
+    extra = [{"page": n.get("page"), "text": f"{n.get('quote') or ''} {n.get('text') or ''}".strip(), "note_id": n["id"],
+              "by_agent": n.get("source") == "agent"}
              for n in (notes or [])]
     allp = passages + extra
     if not allp:
@@ -737,7 +738,9 @@ def _llm_answer(doc: Doc, q: str, picked: list[dict], *, model: str | None, conf
                         "with --model. Passages only."}
     def source(p):
         # The user's notes are marked as notes, so the answer never presents a note as the paper's finding.
-        return f"the user's own note on {doc.key}" if p.get("note_id") else doc.title
+        if p.get("note_id"):
+            return f"a note an AI agent added on {doc.key}" if p.get("by_agent") else f"the user's own note on {doc.key}"
+        return doc.title
     ctx = "\n\n".join(rag_index._fence({"n": p["n"], "title": source(p), "page": p.get("page"), "text": p["text"]})
                        for p in picked)
     has_notes = any(p.get("note_id") for p in picked)

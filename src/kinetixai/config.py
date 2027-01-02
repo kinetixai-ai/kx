@@ -561,24 +561,23 @@ def write_text_atomic(path: Path, text: str, private: bool = False) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
     if private:
         tighten_dir(path.parent)
-    tmp = path.with_name(path.name + ".tmp")
-    if private:
+    # A fresh temp file with its own name per call: two writers at once never share one, and a
+    # planted link is never written through (O_EXCL). Flushed to disk before it replaces the file.
+    import secrets as _secrets
+    tmp = path.with_name(f"{path.name}.{_secrets.token_hex(6)}.tmp")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+    fd = os.open(tmp, flags, 0o600 if private else 0o666)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        if private:
+            os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+    except BaseException:
         try:
             tmp.unlink()
         except FileNotFoundError:
             pass
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(text)
-        os.chmod(tmp, 0o600)
-    else:
-        # A fresh temp file (a planted link at <file>.tmp is removed, not written through);
-        # the mode follows the umask, as for any file the user asks kx to write.
-        try:
-            tmp.unlink()
-        except FileNotFoundError:
-            pass
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o666)
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(text)
-    os.replace(tmp, path)
+        raise
