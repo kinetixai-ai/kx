@@ -1596,6 +1596,13 @@ def _download(paper: Paper, out: Path, client: httpx.Client) -> Path:
 _NUMBER = re.compile(r"-\d+(\.\d+)?")
 
 
+def _bare(p) -> str:
+    try:
+        return str(p.bare_type())
+    except Exception:  # noqa: BLE001
+        return ""
+
+
 def _meta(p) -> str:
     """What to type after an option, in an example: FILE for paths, else the option's own name."""
     name = str(p.metavar or p.name or "value").strip("<>[]_").lower()
@@ -1606,6 +1613,8 @@ def _option_swallows_option(args: list[str]) -> tuple[str, str] | None:
     """An option that needs a value followed by another option (kx notes export -o -f notes.json) would
     take that option as its value, and the real value would be read as something else. Caught here, for
     every command, with a message that says what to type instead."""
+    if "--" in args:
+        args = args[: args.index("--")]  # everything after -- is text
     cmd = typer.main.get_command(app)  # typer ships its own click: checked by shape, not by class
     path = ["kx"]
     i = 0
@@ -1648,7 +1657,15 @@ def _option_swallows_option(args: list[str]) -> tuple[str, str] | None:
                 example = "kx notes export -f json -o notes.json"
             return (f"{tok} needs a value, but the next word is the option {nxt}.",
                     f"put the value straight after {tok}, for example: {example}"
-                    + (f" (if the value really is {nxt}, write {tok}={nxt})" if tok.startswith("--") else ""))
+                    + (f" (if the value really is {nxt}, write {tok}={nxt})"
+                       if tok.startswith("--") and _bare(p) == "str" else ""))
+    for j in range(i, len(args)):
+        tok = args[j]
+        after_value_opt = j > 0 and args[j - 1] in value_opts
+        if tok.startswith("-") and " " in tok and tok not in known and not after_value_opt:
+            # Words that start with a dash ("-based methods work") are read as an unknown option.
+            return (f"{tok[:40]!r} starts with a dash, so it is read as an option, not as text.",
+                    f"put -- before the text, for example: {' '.join(path)} ... -- \"{tok[:40]}\"")
     if len(args) > i and args[-1] in value_opts:
         tok = args[-1]
         p = value_opts[tok]

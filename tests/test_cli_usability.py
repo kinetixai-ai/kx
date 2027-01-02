@@ -49,7 +49,7 @@ def test_usage_error_is_one_json_object_in_json_mode(monkeypatch, capsys):
 
 
 @pytest.mark.parametrize("args", [
-    ["notes", "add", "1706.03762", "-free lunch"],  # free text that starts with a dash
+    ["notes", "add", "1706.03762", "--", "-free lunch"],  # free text after --
     ["read", "1706.03762", "--find", "-free"],
 ])
 def test_text_that_starts_with_a_dash_is_not_mistaken_for_an_option(args):
@@ -130,3 +130,14 @@ def test_guard_failure_never_stops_a_command(monkeypatch, capsys):
     monkeypatch.setattr(cli.updates, "maybe_print", lambda: None)
     code, _, err = _main(monkeypatch, capsys, "version")
     assert code == 0 and "boom" not in err and "Traceback" not in err
+
+
+def test_text_starting_with_a_dash_gets_the_double_dash_hint():
+    msg = cli._option_swallows_option(["notes", "add", "1706.03762", "-based methods look promising"])
+    assert msg and "starts with a dash" in msg[0] and "--" in msg[1]
+    assert cli._option_swallows_option(["notes", "add", "1706.03762", "--", "-based methods"]) is None
+
+
+def test_equals_hint_only_for_text_options():
+    msg = cli._option_swallows_option(["search", "lora", "--limit", "--json"])
+    assert msg and "=" not in msg[1]
