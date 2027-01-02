@@ -760,7 +760,7 @@ def _llm_answer(doc: Doc, q: str, picked: list[dict], *, model: str | None, conf
         return {"note": f"Ollama did not answer ({type(exc).__name__}; is the model {model} pulled?). Passages only.",
                 "local": ollama.is_local(url) and not ollama.is_cloud_model(use), "sent_to_ollama": ["question and passages"]}
     cites = rag_index.check_citations(answer, picked)
-    out = {"answer": answer, "model": model, "citations_checked": cites, "local": ollama.is_local(url) and not ollama.is_cloud_model(use),
+    out = {"answer": answer, "model": use, "citations_checked": cites, "local": ollama.is_local(url) and not ollama.is_cloud_model(use),
            "sent_to_ollama": ["question and passages" + (" and your notes" if has_notes else "")]}
     if answer and cites["unknown"]:
         out["note"] = f"The answer cites passages {cites['unknown']} that were not given: check it against the passages."

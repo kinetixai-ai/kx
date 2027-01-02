@@ -274,7 +274,7 @@ def get(
             if json_out:
                 output.emit_json({**paper.to_dict(), "saved": str(dest)})
             else:
-                output.console.print(f"[green]saved[/green] {dest}")
+                output.ok(f"Saved {output.escape(str(dest))}")
 
 
 @app.command()
@@ -401,7 +401,7 @@ def notes_add(
     n = notes_mod.add(paper, text, page=page, quote=quote, tags=tag, kind=kind)
     if json_out:
         return output.emit_json(n)
-    output.console.print(f"[green]added[/green] {output.escape(n['id'])}  {output.escape(n['paper'])}"
+    output.ok(f"Added {output.escape(n['id'])}  {output.escape(n['paper'])}"
                          + (f"  p. {n['page']}" if n.get("page") else ""))
 
 
@@ -463,7 +463,7 @@ def notes_rm(note_id: str = typer.Argument(..., metavar="ID"), json_out: bool = 
     n = notes_mod.remove(note_id)
     if json_out:
         return output.emit_json({"removed": n})
-    output.console.print(f"[green]removed[/green] {output.escape(n['id'])}")
+    output.ok(f"Removed {output.escape(n['id'])}")
 
 
 def _write_owner_only(path: Path, text: str) -> None:
@@ -488,13 +488,21 @@ def _write_owner_only(path: Path, text: str) -> None:
 @handled
 def notes_export(
     paper: Optional[str] = typer.Argument(None, metavar="[PAPER]"),
-    fmt: str = typer.Option("md", "--format", "-f", help="md | json"),
+    fmt: Optional[str] = typer.Option(None, "--format", "-f",
+                                      help="md | json (default: from the --out file's extension, else md)"),
     out: Optional[Path] = typer.Option(None, "--out", "-o", help="Write to a file instead of stdout."),
 ) -> None:
     """Export notes as Markdown (grouped by paper, in page order; pastes into Obsidian or Notion) or JSON."""
-    items = notes_mod.select(paper=paper)
+    suffix = Path(out).suffix.lower() if out else ""
+    by_name = {".json": "json", ".md": "md", ".markdown": "md"}.get(suffix)
+    if fmt is None:
+        fmt = by_name or "md"
+    fmt = fmt.strip().lower()
     if fmt not in ("md", "json"):
         raise ValueError("--format must be md or json.")
+    if by_name and by_name != fmt:
+        output.warn(f"writing {fmt} to a file named {suffix}; use -f {by_name} or another file name if that is not what you meant.")
+    items = notes_mod.select(paper=paper)
     titles = {e["key"]: e.get("title") for e in library.load() if e.get("title")}
     for n in items:
         if n["paper"] not in titles:
@@ -504,7 +512,7 @@ def notes_export(
     text = notes_mod.to_markdown(items, titles) if fmt == "md" else json.dumps({"notes": items}, ensure_ascii=False, indent=1)
     if out:
         _write_owner_only(Path(out).expanduser(), text)
-        output.console.print(f"[green]wrote[/green] {len(items)} notes to {output.escape(output.tidy_path(out))}")
+        output.ok(f"Wrote {len(items)} note{'' if len(items) == 1 else 's'} ({fmt}) to {output.escape(output.tidy_path(out))}")
     else:
         print(output.clean(text))  # titles can come from a PDF's metadata: no terminal codes
 
@@ -1073,7 +1081,7 @@ def lab_remove(key: str = typer.Argument(..., metavar="KEY"), json_out: bool = J
     if json_out:
         output.emit_json({"removed": data.get("removed", key)})
     else:
-        output.console.print(f"[green]removed[/green] {key}")
+        output.ok(f"Removed {output.escape(str(key))}")
 
 
 # ── Open the site, cache, diagnostics ─────────────────────────────────────
@@ -1123,7 +1131,7 @@ def cache_clear(
     if json_out:
         output.emit_json({"removed_files": n})
     else:
-        output.console.print(f"[green]cleared[/green] {n} files")
+        output.ok(f"Cleared {n} files")
 
 
 @app.command("status")
@@ -1236,7 +1244,7 @@ def library_add(
     else:
         for e in added:
             verb = "added" if e["created"] else "updated"
-            output.console.print(f"[green]{verb}[/green] {e['key']}  {e.get('title') or ''}")
+            output.ok(f"{verb.capitalize()} {output.escape(e['key'])}  {output.escape(e.get('title') or '')}")
     # Any failure fails the command, so a script can trust the exit code; the result above says
     # which references were added and which were not.
     if failed:
@@ -1286,7 +1294,7 @@ def library_remove(ref: str = typer.Argument(..., help="Key, arXiv id, DOI or nu
     if json_out:
         output.emit_json({"removed": entry["key"]})
     else:
-        output.console.print(f"[green]removed[/green] {entry['key']}")
+        output.ok(f"Removed {output.escape(entry['key'])}")
 
 
 @library_app.command("export")
@@ -1313,7 +1321,7 @@ def library_export(
         output.emit_json({"format": fmt, "count": len(items), "path": str(out) if out else None,
                           "content": None if out else text})
     elif out:
-        output.console.print(f"[green]wrote[/green] {len(items)} entries to {out}")
+        output.ok(f"Wrote {len(items)} entr{'y' if len(items) == 1 else 'ies'} to {output.escape(str(out))}")
     else:
         print(text)
 
@@ -1448,7 +1456,7 @@ def mcp(
             output.console.print(f"kinetixai is already set up in {res['file']}", soft_wrap=True)
         else:
             verb = "created" if res["created"] else "updated"
-            output.console.print(f"[green]{verb}[/green] {res['file']}", soft_wrap=True)
+            output.ok(f"{verb.capitalize()} {output.escape(str(res['file']))}")
             if res["backup"]:
                 output.console.print(f"[dim]previous file saved as {res['backup']}[/dim]", soft_wrap=True)
             if res.get("dropped_flags"):
@@ -1544,7 +1552,7 @@ def config_set(key: str = typer.Argument(..., metavar="KEY"), value: str = typer
     if json_out:
         output.emit_json({key: shown, "path": str(path)})
     else:
-        output.console.print(f"[green]set[/green] {key} = {shown}  [dim]{output.escape(output.tidy_path(path))}[/dim]", soft_wrap=True)
+        output.ok(f"Set {output.escape(key)} = {output.escape(str(shown))}  [dim]{output.escape(output.tidy_path(path))}[/dim]")
 
 
 # ── helpers ───────────────────────────────────────────────────────────────
@@ -1585,6 +1593,69 @@ def _download(paper: Paper, out: Path, client: httpx.Client) -> Path:
     return dest
 
 
+_NUMBER = re.compile(r"-\d+(\.\d+)?")
+
+
+def _meta(p) -> str:
+    """What to type after an option, in an example: FILE for paths, else the option's own name."""
+    name = str(p.metavar or p.name or "value").strip("<>_").lower()
+    return "FILE" if name in ("out", "file", "path", "from_file") else name.upper()
+
+
+def _option_swallows_option(args: list[str]) -> tuple[str, str] | None:
+    """An option that needs a value followed by another option (kx notes export -o -f notes.json) would
+    take that option as its value, and the real value would be read as something else. Caught here, for
+    every command, with a message that says what to type instead."""
+    cmd = typer.main.get_command(app)  # typer ships its own click: checked by shape, not by class
+    path = ["kx"]
+    i = 0
+    value_opts: dict = {}
+    known: set[str] = {"--help", "-h"}  # every option name the command has: a value like "-free" still passes
+
+    def is_group(c):
+        return hasattr(c, "get_command") and hasattr(c, "list_commands")
+
+    def collect(c):
+        for p in c.params:
+            if getattr(p, "param_type_name", "") != "option":
+                continue
+            known.update((*p.opts, *p.secondary_opts))
+            if not p.is_flag and not getattr(p, "count", False):
+                for name in (*p.opts, *p.secondary_opts):
+                    value_opts[name] = p
+
+    collect(cmd)
+    while is_group(cmd) and i < len(args):
+        a = args[i]
+        if a.startswith("-"):
+            i += 1
+            continue
+        sub = cmd.get_command(cmd.context_class(cmd), a)
+        if sub is None:
+            return None  # an unknown command: the parser says so
+        cmd, path = sub, path + [a]
+        collect(cmd)
+        i += 1
+    for j in range(i, len(args) - 1):
+        tok, nxt = args[j], args[j + 1]
+        if "=" in tok or tok not in value_opts:
+            continue
+        if nxt.split("=", 1)[0] in known and not _NUMBER.fullmatch(nxt):
+            p = value_opts[tok]
+            meta = _meta(p)
+            example = " ".join(path + [tok, meta])
+            if path[1:] == ["notes", "export"]:
+                example = "kx notes export -f json -o notes.json"
+            return (f"{tok} needs a value, but the next word is the option {nxt}.",
+                    f"put the value straight after {tok}, for example: {example}")
+    if len(args) > i and args[-1] in value_opts:
+        tok = args[-1]
+        p = value_opts[tok]
+        meta = _meta(p)
+        return (f"{tok} needs a value.", f"for example: {' '.join(path + [tok, meta])}")
+    return None
+
+
 def main() -> None:
     """Console entry point. Keeps output from crashing on non-UTF-8 consoles,
     and shows a once-a-day upgrade notice on stderr after a successful run."""
@@ -1605,6 +1676,10 @@ def main() -> None:
     if long is not None:
         # Refused before any work, and not echoed back.
         output.error(f"argument {long + 1} is longer than {MAX_ARG_CHARS} characters.")
+        raise SystemExit(exitcodes.USAGE)
+    mixed = _option_swallows_option(args)
+    if mixed:
+        output.error(mixed[0], hint=mixed[1])
         raise SystemExit(exitcodes.USAGE)
     try:
         app()

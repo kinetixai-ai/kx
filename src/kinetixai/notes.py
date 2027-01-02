@@ -78,7 +78,10 @@ def paper_key(ref: str, *, allow_paths: bool = True) -> str:
             return e["key"]
     except Exception:  # noqa: BLE001 - an unreadable library is not this module's problem
         pass
-    raise NotesError(f"{ref[:80]!r} is not an arXiv id, DOI, library key or PDF.")
+    msg = f"{ref[:80]!r} is not an arXiv id, DOI, library key or PDF."
+    if re.search(r"\.(json|md|markdown|txt|csv)$", ref, re.I):
+        msg += " To write to a file, give it with -o, for example: kx notes export -o notes.md"
+    raise NotesError(msg)
 
 
 import contextlib
