@@ -744,9 +744,9 @@ def _llm_answer(doc: Doc, q: str, picked: list[dict], *, model: str | None, conf
     ctx = "\n\n".join(rag_index._fence({"n": p["n"], "title": source(p), "page": p.get("page"), "text": p["text"]})
                        for p in picked)
     has_notes = any(p.get("note_id") for p in picked)
-    head = ("Passages from one paper, and the user's own notes on it (their source says so; a note is the "
-            "user's view, not the paper's finding, so say \"your note\" when you use one)" if has_notes
-            else "Passages from one paper")
+    head = ("Passages from one paper, and notes on it (their source says whose: the user's own, or added by an "
+            "AI agent; a note is not the paper's finding, so say \"your note\" or \"a note an AI agent added\" "
+            "when you use one)" if has_notes else "Passages from one paper")
     messages = [{"role": "system", "content": rag_index.SYSTEM},
                 {"role": "user", "content": f"{head}:\n\n{ctx}\n\nQuestion: {q}"}]
     try:

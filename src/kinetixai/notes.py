@@ -96,7 +96,7 @@ def _locked():
         path = notes_path()
         path.parent.mkdir(parents=True, exist_ok=True)
         lock = path.with_name(path.name + ".lock")
-        fd = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)
+        fd = os.open(lock, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
         try:
             try:
                 import fcntl
@@ -113,7 +113,11 @@ def _locked():
                 import fcntl
                 fcntl.flock(fd, fcntl.LOCK_UN)
             except ImportError:
-                pass
+                try:
+                    import msvcrt
+                    msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+                except (ImportError, OSError):
+                    pass
             os.close(fd)
 
 
@@ -149,7 +153,7 @@ _MD = re.compile(r"([\\`*_{}\[\]<>()#+!|~])")
 
 def _md(text) -> str:
     """Escape Markdown and HTML in exported text, so a note or title cannot add links or markup."""
-    return _MD.sub(r"\\\1", str(text or ""))
+    return _MD.sub(r"\\\1", " ".join(str(text or "").split()))
 
 
 def _tags(tags) -> list[str]:

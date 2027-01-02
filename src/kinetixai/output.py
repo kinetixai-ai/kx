@@ -715,7 +715,8 @@ def reader_answer(res: dict) -> None:
         return
     console.print("[dim]From the paper:[/dim]" if not res.get("answer") else "[dim]Passages:[/dim]")
     for p in res["passages"]:
-        where = ("your note" + (f", p. {p['page']}" if p.get("page") else "")) if p.get("note_id") else f"p. {p['page']}"
+        who = "note added by an AI agent" if p.get("by_agent") else "your note"
+        where = (who + (f", p. {p['page']}" if p.get("page") else "")) if p.get("note_id") else f"p. {p['page']}"
         console.print(f"  [bold]\\[{p['n']}] {where}[/bold]  {escape(_clip(p['text'], 400))}", soft_wrap=True)
 
 
@@ -724,20 +725,22 @@ def notes_table(items: list[dict]) -> None:
         console.print("[dim]No notes yet. Add one: kx notes add 1706.03762 \"...\" --page 3[/dim]")
         return
     table = Table(box=box.SIMPLE_HEAD)
-    for col in ("Id", "Paper", "Page", "Kind", "Note", "Tags"):
+    for col in ("Id", "Paper", "Page", "Kind", "Note", "Tags", "By"):
         table.add_column(col)
     for n in items:
         body = n.get("text") or ""
         if n.get("quote"):
             body = f"“{_clip(n['quote'], 60)}” {body}".strip()
         table.add_row(escape(n["id"]), escape(n["paper"]), str(n.get("page") or ""), escape(n.get("kind") or ""),
-                      escape(_clip(body, 80)), escape(" ".join("#" + t for t in n.get("tags") or [])))
+                      escape(_clip(body, 80)), escape(" ".join("#" + t for t in n.get("tags") or [])),
+                      "AI agent" if n.get("source") == "agent" else "you")
     console.print(table)
 
 
 def note_detail(n: dict) -> None:
     where = f"  p. {n['page']}" if n.get("page") else ""
-    console.print(f"[bold]{escape(n['id'])}[/bold]  {escape(n['paper'])}{where}  [dim]{escape(n.get('kind') or '')}[/dim]")
+    by = "  [yellow]added by an AI agent[/yellow]" if n.get("source") == "agent" else ""
+    console.print(f"[bold]{escape(n['id'])}[/bold]  {escape(n['paper'])}{where}  [dim]{escape(n.get('kind') or '')}[/dim]{by}")
     if n.get("quote"):
         console.print(f"[italic]“{escape(n['quote'])}”[/italic]")
     if n.get("text"):

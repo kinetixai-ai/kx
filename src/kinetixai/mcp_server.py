@@ -618,6 +618,8 @@ def _register_notes(server, write: bool) -> None:
     if not write:
         return
     added_this_session = [0]   # per server process, which is one client session over stdio
+    import threading as _threading
+    added_lock = _threading.Lock()
 
     @server.tool()
     @_tool()
@@ -628,15 +630,21 @@ def _register_notes(server, write: bool) -> None:
         if tags is not None and (not isinstance(tags, list) or len(tags) > notes_mod.MAX_TAGS
                                  or not all(isinstance(t, str) and len(t) <= 80 for t in tags)):
             raise ToolInputError(f"tags must be a list of at most {notes_mod.MAX_TAGS} short words.")
-        if added_this_session[0] >= AGENT_NOTES_PER_SESSION:
-            raise ToolInputError(f"this session has already added {AGENT_NOTES_PER_SESSION} notes, the most kx allows an agent; "
-                                 "the user can add more with `kx notes add`, or start a new session.")
+        # Tool calls can run in parallel threads: reserve the slot under a lock, give it back on failure.
+        with added_lock:
+            if added_this_session[0] >= AGENT_NOTES_PER_SESSION:
+                raise ToolInputError(f"this session has already added {AGENT_NOTES_PER_SESSION} notes, the most kx allows an agent; "
+                                     "the user can add more with `kx notes add`, or start a new session.")
+            added_this_session[0] += 1
         try:
             n = notes_mod.add(_paper_id(paper), text, page=page or None, quote=quote or None, tags=tags or [], kind=kind,
                               source="agent")
-        except notes_mod.NotesError as exc:
-            raise ToolInputError(str(exc))
-        added_this_session[0] += 1
+        except Exception as exc:
+            with added_lock:
+                added_this_session[0] -= 1
+            if isinstance(exc, notes_mod.NotesError):
+                raise ToolInputError(str(exc))
+            raise
         return mark({"added": n, "note": "Saved as a note added by an AI agent; kx shows it that way, apart from the user's own notes."})
 
 
